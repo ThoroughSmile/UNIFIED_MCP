@@ -46,11 +46,9 @@ test('Wikipedia search returns article titles and links', async () => {
   assert.match(result.content[0].text, /curid=7/);
 });
 
-test('general web search clearly reports missing Brave key', async () => {
+test('general web search is not exposed until a Brave key is configured', () => {
   const tools = createRegistry({ braveApiKey: '' });
-  const result = await tools.get('web_search').handler({ query: 'test', count: 5 });
-  assert.equal(result.isError, true);
-  assert.match(result.content[0].text, /BRAVE_SEARCH_API_KEY/);
+  assert.equal(tools.has('web_search'), false);
 });
 
 test('Brave web search returns ranked links and snippets', async () => {
