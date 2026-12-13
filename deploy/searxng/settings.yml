@@ -1,0 +1,24 @@
+use_default_settings: true
+
+general:
+  debug: false
+  instance_name: "Private Unified Search"
+
+search:
+  safe_search: 1
+  formats:
+    - html
+    - json
+
+server:
+  # Overridden by SEARXNG_SECRET in the container environment.
+  secret_key: "replace-this-at-deployment"
+  # The service is bound only to its Tailscale IPv4 address by Docker Compose.
+  limiter: false
+  image_proxy: false
+
+outgoing:
+  # Keep results responsive while still giving multiple engines time to answer.
+  request_timeout: 3.5
+  max_request_timeout: 6.0
+  enable_http2: true
