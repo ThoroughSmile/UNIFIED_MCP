@@ -125,20 +125,17 @@ All machine-specific settings and databases live under `data/`:
 The `.gitignore` excludes runtime data, SQLite databases, dependencies, logs, temporary files and secrets. Commit source code and the safe examples in `config-examples/`, not the contents of `data/`.
 
 
-## Discord web-search MCP endpoint
+## Discord internet-search MCP endpoint
 
-The local stdio server remains unchanged for desktop MCP clients. A separate, restricted Streamable HTTP endpoint is available for the Discord bot:
+The existing local stdio MCP server remains unchanged for desktop clients. A small, separately authenticated Streamable HTTP bridge makes one approved tool available to the Discord bot over Tailscale:
 
-- Start it with `npm run mcp:http`.
-- It binds only to the configured Tailscale IPv4 address, never to all network interfaces.
-- It requires a bearer token (`UNIFIED_MCP_HTTP_TOKEN`, minimum 32 characters).
-- It exposes only `wikipedia_random_article`, `wikipedia_search`, and `web_search`. It does not expose Workspace `read/search/edit` or the globally selected Memory `recall/remember` tools to shared Discord users.
+- Tool: `web_search` — general public-web search returning ranked titles, source URLs, and text snippets.
+- Start the bridge with `npm run mcp:http` (or double-click `tools/Start-Discord-MCP.cmd` on Windows).
+- It binds only to the configured Tailscale IPv4 address, requires a bearer token of at least 32 characters, accepts JSON POSTs only, and caps request bodies at 1 MB.
 - Default endpoint: `http://100.117.10.43:8766/mcp` (override with `UNIFIED_MCP_HTTP_HOST` and `UNIFIED_MCP_HTTP_PORT`).
-- Set the same token as `MCP_SERVER_TOKEN` in the Discord bot's private `.env`.
+- Set `TAVILY_API_KEY` in the Windows host's private `.env.discord`. The same MCP bearer token goes in the Discord bot's private `.env` as `MCP_SERVER_TOKEN`.
 
-Wikipedia lookup is available without an API key. General web search uses the Brave Search API; set `BRAVE_SEARCH_API_KEY` in this machine's environment. Keep both the Brave key and MCP bearer token out of source control.
-
-This restriction is intentional: the existing Memory tools select one global profile. They must not be exposed to a multi-user Discord bot until a per-server/per-user memory adapter is implemented. The HTTP endpoint uses Streamable HTTP and is intended to be reachable only through the Tailscale tailnet.
+The remote bridge exposes only `web_search`; it does not expose Workspace file operations or the globally selected Memory profile to shared Discord users. The original local stdio server continues to provide its existing Workspace and Memory tools, with `web_search` also available locally when the Tavily key is configured. Keep the Tavily key and MCP bearer token out of source control. The bridge is intended to be reachable only through the Tailscale tailnet.
 
 ## Tests
 

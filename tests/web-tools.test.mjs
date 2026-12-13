@@ -14,77 +14,67 @@ function createRegistry(options = {}) {
   return tools;
 }
 
-test('registers Wikipedia tools without a provider key', () => {
-  const tools = createRegistry();
-  assert.deepEqual([...tools.keys()], [
-    'wikipedia_random_article',
-    'wikipedia_search',
-  ]);
+test('exposes no remote search tool until Tavily is configured', () => {
+  const tools = createRegistry({ tavilyApiKey: '' });
+  assert.deepEqual([...tools.keys()], []);
 });
 
-test('registers general web search when a Brave key is configured', () => {
-  const tools = createRegistry({ braveApiKey: 'test-key' });
-  assert.deepEqual([...tools.keys()], [
-    'wikipedia_random_article',
-    'wikipedia_search',
-    'web_search',
-  ]);
+test('registers exactly one general internet-search tool', () => {
+  const tools = createRegistry({ tavilyApiKey: 'test-key' });
+  assert.deepEqual([...tools.keys()], ['web_search']);
 });
 
-test('random Wikipedia article returns a usable page link', async () => {
-  const tools = createRegistry({
-    fetchImpl: async () => new Response(JSON.stringify({
-      query: { random: [{ id: 42, title: 'Example article' }] },
-    }), { status: 200, headers: { 'content-type': 'application/json' } }),
-  });
-  const result = await tools.get('wikipedia_random_article').handler({});
-  assert.match(result.content[0].text, /Example article/);
-  assert.match(result.content[0].text, /https:\/\/en\.wikipedia\.org\/\?curid=42/);
-});
-
-test('Wikipedia search returns article titles and links', async () => {
-  const tools = createRegistry({
-    fetchImpl: async () => new Response(JSON.stringify({
-      query: { search: [{ pageid: 7, title: 'Test page', snippet: 'A <b>test</b> snippet' }] },
-    }), { status: 200, headers: { 'content-type': 'application/json' } }),
-  });
-  const result = await tools.get('wikipedia_search').handler({ query: 'test', count: 5 });
-  assert.match(result.content[0].text, /Test page/);
-  assert.match(result.content[0].text, /A test snippet/);
-  assert.match(result.content[0].text, /curid=7/);
-});
-
-test('general web search is not exposed until a Brave key is configured', () => {
-  const tools = createRegistry({ braveApiKey: '' });
-  assert.equal(tools.has('web_search'), false);
-});
-
-test('Brave web search returns ranked links and snippets', async () => {
+test('web search sends a basic Tavily request and returns source links/snippets', async () => {
   let requestedUrl;
-  let requestedToken;
+  let requestedOptions;
   const tools = createRegistry({
-    braveApiKey: 'test-key',
+    tavilyApiKey: 'test-key',
     fetchImpl: async (url, options) => {
       requestedUrl = String(url);
-      requestedToken = options.headers['X-Subscription-Token'];
+      requestedOptions = options;
       return new Response(JSON.stringify({
-        web: { results: [{ title: 'A result', url: 'https://example.com', description: 'A snippet' }] },
+        results: [{
+          title: 'A result',
+          url: 'https://example.com/article',
+          content: 'A useful search snippet.',
+          score: 0.92,
+        }],
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     },
   });
-  const result = await tools.get('web_search').handler({ query: 'test query', count: 3, freshness: 'pw' });
-  assert.equal(requestedToken, 'test-key');
-  assert.match(requestedUrl, /q=test\+query/);
-  assert.match(requestedUrl, /freshness=pw/);
-  assert.match(result.content[0].text, /https:\/\/example\.com/);
-  assert.match(result.content[0].text, /A snippet/);
+
+  const result = await tools.get('web_search').handler({ query: 'test query', count: 3 });
+  const requestBody = JSON.parse(requestedOptions.body);
+  assert.equal(requestedUrl, 'https://api.tavily.com/search');
+  assert.equal(requestedOptions.headers.Authorization, 'Bearer test-key');
+  assert.equal(requestBody.query, 'test query');
+  assert.equal(requestBody.search_depth, 'basic');
+  assert.equal(requestBody.max_results, 3);
+  assert.equal(requestBody.include_answer, false);
+  assert.match(result.content[0].text, /A result/);
+  assert.match(result.content[0].text, /https:\/\/example\.com\/article/);
+  assert.match(result.content[0].text, /A useful search snippet/);
 });
 
-test('provider errors are converted to safe tool errors', async () => {
+test('rejects unsafe result URLs', async () => {
   const tools = createRegistry({
+    tavilyApiKey: 'test-key',
+    fetchImpl: async () => new Response(JSON.stringify({
+      results: [{ title: 'Bad result', url: 'javascript:alert(1)', content: 'ignored' }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }),
+  });
+  const result = await tools.get('web_search').handler({ query: 'test', count: 2 });
+  assert.match(result.content[0].text, /no usable links/i);
+  assert.doesNotMatch(result.content[0].text, /javascript:/);
+});
+
+test('provider errors return a bounded tool error', async () => {
+  const tools = createRegistry({
+    tavilyApiKey: 'test-key',
     fetchImpl: async () => new Response('upstream failure', { status: 503 }),
   });
-  const result = await tools.get('wikipedia_random_article').handler({});
+  const result = await tools.get('web_search').handler({ query: 'test', count: 3 });
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /HTTP 503/);
+  assert.doesNotMatch(result.content[0].text, /upstream failure/);
 });
