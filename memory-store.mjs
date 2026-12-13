@@ -253,11 +253,16 @@ export function openMemoryDatabase(filePath) {
       content TEXT NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'automatic')),
       UNIQUE (category, scope, title)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS idx_memories_updated ON memories(updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_memories_category ON memories(category, updated_at DESC);
   `);
+  const memoryColumns = new Set(db.prepare('PRAGMA table_info(memories)').all().map((column) => column.name));
+  if (!memoryColumns.has('source')) {
+    db.exec("ALTER TABLE memories ADD COLUMN source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'automatic'));");
+  }
   try {
     ensureFts(db);
     fts5Available = true;
@@ -344,7 +349,7 @@ export function setActiveMemoryFile(fileName) {
 export function listMemories(fileName) {
   const db = openMemoryDatabase(resolveMemoryFile(fileName));
   try {
-    return db.prepare(`SELECT id, category, scope, title, content, created_at, updated_at
+    return db.prepare(`SELECT id, category, scope, title, content, created_at, updated_at, source
       FROM memories ORDER BY updated_at DESC, title COLLATE NOCASE`).all();
   } finally { db.close(); }
 }
@@ -354,24 +359,27 @@ export function saveMemory(input) {
   const scope = String(input.scope ?? '').trim().slice(0, 120);
   const title = cleanText(input.title, 'Memory title', 120);
   const content = cleanText(input.content, 'Memory content', 6000);
+  const source = input.source === 'automatic' ? 'automatic' : 'manual';
   const db = openMemoryDatabase(resolveMemoryFile(input.fileName));
   try {
     const timestamp = now();
     if (input.id !== null && input.id !== undefined && input.id !== '') {
       const id = Number(input.id);
-      const result = db.prepare('UPDATE memories SET category=?, scope=?, title=?, content=?, updated_at=? WHERE id=?')
-        .run(category, scope, title, content, timestamp, id);
+      const result = db.prepare('UPDATE memories SET category=?, scope=?, title=?, content=?, updated_at=?, source=? WHERE id=?')
+        .run(category, scope, title, content, timestamp, source, id);
       if (Number(result.changes) !== 1) throw new Error('The selected memory no longer exists. Refresh and try again.');
-      return { saved: 'updated', id };
+      return { saved: 'updated', id, source };
     }
     const existing = db.prepare('SELECT id FROM memories WHERE category=? AND scope=? AND title=? COLLATE NOCASE').get(category, scope, title);
     if (existing) {
-      db.prepare('UPDATE memories SET content=?, updated_at=? WHERE id=?').run(content, timestamp, existing.id);
-      return { saved: 'updated', id: Number(existing.id) };
+      db.prepare(`UPDATE memories SET content=?, updated_at=?,
+        source=CASE WHEN ?='manual' THEN 'manual' ELSE source END WHERE id=?`)
+        .run(content, timestamp, source, existing.id);
+      return { saved: 'updated', id: Number(existing.id), source };
     }
-    const result = db.prepare(`INSERT INTO memories (category, scope, title, content, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?)`).run(category, scope, title, content, timestamp, timestamp);
-    return { saved: 'created', id: Number(result.lastInsertRowid) };
+    const result = db.prepare(`INSERT INTO memories (category, scope, title, content, created_at, updated_at, source)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(category, scope, title, content, timestamp, timestamp, source);
+    return { saved: 'created', id: Number(result.lastInsertRowid), source };
   } finally { db.close(); }
 }
 
@@ -391,19 +399,19 @@ export function copyMemories(sourceFileName, targetFileName, ids) {
   let selected;
   try {
     const placeholders = ids.map(() => '?').join(',');
-    selected = sourceDb.prepare(`SELECT category, scope, title, content, created_at, updated_at FROM memories WHERE id IN (${placeholders})`).all(...ids.map(Number));
+    selected = sourceDb.prepare(`SELECT category, scope, title, content, created_at, updated_at, source FROM memories WHERE id IN (${placeholders})`).all(...ids.map(Number));
   } finally { sourceDb.close(); }
   if (selected.length === 0) throw new Error('None of the selected memories were found.');
   const targetDb = openMemoryDatabase(resolveMemoryFile(targetFileName));
   let copied = 0;
   let skipped = 0;
   try {
-    const insert = targetDb.prepare(`INSERT INTO memories (category, scope, title, content, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(category, scope, title) DO NOTHING`);
+    const insert = targetDb.prepare(`INSERT INTO memories (category, scope, title, content, created_at, updated_at, source)
+      VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(category, scope, title) DO NOTHING`);
     targetDb.exec('BEGIN IMMEDIATE;');
     try {
       for (const memory of selected) {
-        const result = insert.run(memory.category, memory.scope, memory.title, memory.content, memory.created_at, now());
+        const result = insert.run(memory.category, memory.scope, memory.title, memory.content, memory.created_at, now(), memory.source || 'manual');
         if (Number(result.changes) === 1) copied += 1; else skipped += 1;
       }
       targetDb.exec('COMMIT;');
@@ -412,23 +420,50 @@ export function copyMemories(sourceFileName, targetFileName, ids) {
   return { copied, skipped, total: selected.length };
 }
 
-function makeFtsQuery(query) {
-  const terms = [...new Set(String(query ?? '').toLocaleLowerCase().split(/[^\p{L}\p{N}_-]+/u).filter((term) => term.length > 1))];
-  return terms.map((term) => `"${term.replaceAll('"', '""')}"*`).join(' OR ');
+function tokenizeMemoryQuery(query) {
+  return [...new Set(
+    String(query ?? '').normalize('NFKC').toLocaleLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter(Boolean)
+  )].slice(0, 32);
 }
 
-function fallbackSearch(db, query, category, limit) {
-  let rows = db.prepare('SELECT id, category, scope, title, content, updated_at FROM memories').all();
+function makeFtsQuery(terms, operator = 'OR') {
+  if (!terms.length) return '';
+  return terms.map((term) => `"${term.replaceAll('"', '""')}"*`).join(` ${operator} `);
+}
+
+function queryFtsMemories(db, terms, category, limit, operator) {
+  const match = makeFtsQuery(terms, operator);
+  const categorySql = category ? ' AND m.category = ?' : '';
+  const params = category ? [match, category, limit] : [match, limit];
+  return db.prepare(`SELECT m.id, m.category, m.scope, m.title, m.content, m.updated_at, m.source
+    FROM memory_fts JOIN memories AS m ON m.id = memory_fts.rowid
+    WHERE memory_fts MATCH ?${categorySql}
+    ORDER BY bm25(memory_fts, 0.5, 5.0, 8.0, 1.0), m.updated_at DESC
+    LIMIT ?`).all(...params);
+}
+
+function fallbackSearch(db, terms, category, limit, query) {
+  let rows = db.prepare('SELECT id, category, scope, title, content, updated_at, source FROM memories').all();
   if (category) rows = rows.filter((row) => row.category === category);
-  if (query?.trim()) {
-    const terms = [...new Set(query.toLocaleLowerCase().split(/[^\p{L}\p{N}_-]+/u).filter((term) => term.length > 1))];
+  if (terms.length) {
+    const phrase = String(query ?? '').normalize('NFKC').toLocaleLowerCase().trim();
     rows = rows.map((row) => {
+      const title = row.title.normalize('NFKC').toLocaleLowerCase();
+      const scope = row.scope.normalize('NFKC').toLocaleLowerCase();
+      const content = row.content.normalize('NFKC').toLocaleLowerCase();
+      const combined = `${title} ${scope} ${content}`;
       let score = 0;
       for (const term of terms) {
-        if (row.title.toLocaleLowerCase().includes(term)) score += 8;
-        if (row.scope.toLocaleLowerCase().includes(term)) score += 5;
-        if (row.content.toLocaleLowerCase().includes(term)) score += 1;
+        if (title.includes(term)) score += 12;
+        if (scope.includes(term)) score += 6;
+        if (content.includes(term)) score += 1;
       }
+      if (phrase && title.includes(phrase)) score += 24;
+      else if (phrase && scope.includes(phrase)) score += 12;
+      else if (phrase && content.includes(phrase)) score += 4;
+      if (terms.every((term) => combined.includes(term))) score += 10;
       return { row, score };
     }).filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score || b.row.updated_at.localeCompare(a.row.updated_at))
@@ -444,24 +479,34 @@ export function listMemoriesForModel(query, category, limit = 8) {
   const active = getActiveMemory();
   const db = openMemoryDatabase(active.filePath);
   try {
-    const match = makeFtsQuery(query);
+    const terms = tokenizeMemoryQuery(query);
     let memories;
-    if (match && fts5Available) {
-      const categorySql = category ? ' AND m.category = ?' : '';
-      const params = category ? [match, category, limit] : [match, limit];
-      memories = db.prepare(`SELECT m.id, m.category, m.scope, m.title, m.content, m.updated_at
-        FROM memory_fts JOIN memories AS m ON m.id = memory_fts.rowid
-        WHERE memory_fts MATCH ?${categorySql}
-        ORDER BY bm25(memory_fts, 0.5, 5.0, 8.0, 1.0), m.updated_at DESC
-        LIMIT ?`).all(...params);
-    } else if (query?.trim()) {
-      memories = fallbackSearch(db, query, category, limit);
+    if (terms.length && fts5Available) {
+      const completeMatches = queryFtsMemories(db, terms, category, limit, 'AND');
+      if (completeMatches.length >= limit) {
+        memories = completeMatches;
+      } else {
+        const partialMatches = queryFtsMemories(db, terms, category, limit, 'OR');
+        const seen = new Set(completeMatches.map((memory) => memory.id));
+        memories = [...completeMatches, ...partialMatches.filter((memory) => !seen.has(memory.id))].slice(0, limit);
+      }
+    } else if (terms.length) {
+      memories = fallbackSearch(db, terms, category, limit, query);
     } else {
       const categorySql = category ? 'WHERE category = ?' : '';
-      const order = `ORDER BY CASE category WHEN 'general' THEN 0 WHEN 'project' THEN 1 ELSE 2 END, updated_at DESC`;
+      const order = `ORDER BY CASE WHEN scope = 'user-profile' THEN 0 ELSE 1 END,
+        CASE WHEN scope = 'user-profile' THEN
+          CASE title COLLATE NOCASE
+            WHEN 'Communication preferences' THEN 0
+            WHEN 'Stable context' THEN 1
+            WHEN 'Long-term goals and interests' THEN 2
+            ELSE 3
+          END ELSE 0 END,
+        CASE category WHEN 'general' THEN 0 WHEN 'project' THEN 1 ELSE 2 END,
+        updated_at DESC, title COLLATE NOCASE`;
       memories = category
-        ? db.prepare(`SELECT id, category, scope, title, content, updated_at FROM memories ${categorySql} ${order} LIMIT ?`).all(category, limit)
-        : db.prepare(`SELECT id, category, scope, title, content, updated_at FROM memories ${order} LIMIT ?`).all(limit);
+        ? db.prepare(`SELECT id, category, scope, title, content, updated_at, source FROM memories ${categorySql} ${order} LIMIT ?`).all(category, limit)
+        : db.prepare(`SELECT id, category, scope, title, content, updated_at, source FROM memories ${order} LIMIT ?`).all(limit);
     }
     return { active, memories };
   } finally { db.close(); }

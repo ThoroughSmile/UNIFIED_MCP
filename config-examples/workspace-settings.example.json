@@ -3,6 +3,6 @@
   "accessMode": "restricted",
   "allowedRoot": "C:\\Path\\To\\Your\\Workspace",
   "permissionMode": "safe",
-  "maxReadLines": 500,
-  "maxReadChars": 32000
+  "maxReadLines": 100,
+  "maxReadChars": 8000
 }

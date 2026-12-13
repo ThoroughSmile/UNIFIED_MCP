@@ -343,6 +343,77 @@ test('FTS recall finds relevant memories and respects category and limit', () =>
   assert.equal(results.memories[0].title, 'Rebirth formula');
 });
 
+test('recall prioritizes entries matching every query term before partial matches', () => {
+  const fileName = store.getActiveMemory().fileName;
+  store.saveMemory({ fileName, category: 'general', scope: 'Runtime', title: 'Complete LM Studio notes', content: 'LM Studio requires token authentication for the local server.' });
+  store.saveMemory({ fileName, category: 'general', scope: 'Runtime', title: 'Partial LM Studio notes', content: 'LM Studio serves local models.' });
+  const results = store.listMemoriesForModel('LM Studio authentication', 'general', 5).memories;
+  assert.equal(results[0].title, 'Complete LM Studio notes');
+  assert.ok(results.some((item) => item.title === 'Partial LM Studio notes'));
+});
+
+test('automatic memories retain provenance and do not downgrade manually curated entries', () => {
+  const fileName = store.getActiveMemory().fileName;
+  const input = {
+    fileName,
+    category: 'general',
+    scope: 'user-profile',
+    title: 'Interaction preferences',
+    content: 'Prefers concise explanations with concrete technical steps.',
+  };
+  store.saveMemoryForModel({ ...input, source: 'automatic' });
+  assert.equal(store.listMemories(fileName).find((item) => item.title === input.title).source, 'automatic');
+  store.saveMemory({ ...input, content: 'User reviewed and confirmed these preferences.', source: 'manual' });
+  store.saveMemoryForModel({ ...input, content: 'Updated preference summary from a later chat.', source: 'automatic' });
+  assert.equal(store.listMemories(fileName).find((item) => item.title === input.title).source, 'manual');
+});
+
+test('profile memories are surfaced first in a new-chat overview', () => {
+  const fileName = store.getActiveMemory().fileName;
+  store.saveMemory({
+    fileName, category: 'general', scope: 'user-profile',
+    title: 'Communication preferences', content: 'Prefers direct, actionable explanations.',
+  });
+  store.saveMemory({
+    fileName, category: 'general', scope: 'user-profile',
+    title: 'Stable context', content: 'Works on a long-running local AI workspace project.',
+  });
+  for (let index = 0; index < 5; index += 1) {
+    store.saveMemory({
+      fileName, category: 'general', scope: 'Recent notes',
+      title: `Recent general note ${index}`, content: 'Recent conversation detail.',
+    });
+  }
+  const overview = store.listMemoriesForModel('', undefined, 2).memories;
+  assert.deepEqual(overview.map((memory) => memory.title), [
+    'Communication preferences',
+    'Stable context',
+  ]);
+});
+
+test('the existing remember tool supports automatic capture without adding another tool', async () => {
+  const { registerMemoryTools } = await import('../memory.mjs');
+  const tools = new Map();
+  registerMemoryTools({
+    registerTool(name, definition, handler) {
+      tools.set(name, { definition, handler });
+      return { enable() {}, disable() {} };
+    },
+  });
+  assert.deepEqual([...tools.keys()].sort(), ['recall', 'remember']);
+  const input = {
+    category: 'general',
+    scope: 'user-profile',
+    title: 'Durable communication preference',
+    content: 'Prefers actionable, privacy-conscious technical guidance.',
+    capture_mode: 'automatic',
+  };
+  const result = await tools.get('remember').handler(input);
+  const fileName = store.getActiveMemory().fileName;
+  assert.equal(store.listMemories(fileName).find((item) => item.title === input.title).source, 'automatic');
+  assert.match(result.content.map((item) => item.text || '').join('\n'), /Automatically saved memory/);
+});
+
 test('memory copy preserves entries and skips duplicates', () => {
   const source = store.getActiveMemory().fileName;
   const destination = 'Save File 2.sqlite';

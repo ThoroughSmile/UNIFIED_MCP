@@ -2,7 +2,7 @@ name: Unified MCP checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/discord-http-web-search]
   pull_request:
     branches: [main]
 

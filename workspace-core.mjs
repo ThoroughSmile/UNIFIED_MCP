@@ -13,8 +13,8 @@ export function hasPathSeparator(value) {
 }
 
 // These defaults match the Windows settings panel and the public example config.
-export const DEFAULT_MAX_READ_LINES = 500;
-export const DEFAULT_MAX_READ_CHARS = 32_000;
+export const DEFAULT_MAX_READ_LINES = 100;
+export const DEFAULT_MAX_READ_CHARS = 8_000;
 const MAX_READ_LINES_LIMIT = 2_000;
 const MAX_READ_CHARS_LIMIT = 120_000;
 const MAX_CACHED_INDEXES = 128;

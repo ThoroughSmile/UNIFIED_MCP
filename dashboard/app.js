@@ -86,7 +86,7 @@ function renderMemoryList() {
   list.innerHTML = visible.map((memory) => `
     <div class="memory-row ${memory.id === state.editingId ? 'selected' : ''}" data-id="${memory.id}">
       <input class="memory-check" type="checkbox" aria-label="Select ${escapeHtml(memory.title)}" data-select-id="${memory.id}" ${state.selectedIds.has(memory.id) ? 'checked' : ''}>
-      <div class="memory-row-main"><div class="memory-title">${escapeHtml(memory.title)}</div><div class="memory-meta"><span class="category-pill ${memory.category}">${escapeHtml(memory.category)}</span>${memory.scope ? `<span>${escapeHtml(memory.scope)}</span>` : '<span>General scope</span>'}</div></div>
+      <div class="memory-row-main"><div class="memory-title">${escapeHtml(memory.title)}</div><div class="memory-meta"><span class="category-pill ${memory.category}">${escapeHtml(memory.category)}</span><span class="category-pill ${memory.source === 'automatic' ? 'automatic' : 'manual'}">${memory.source === 'automatic' ? 'Auto-saved' : 'Manual'}</span>${memory.scope ? `<span>${escapeHtml(memory.scope)}</span>` : '<span>General scope</span>'}</div></div>
       <span class="memory-time">${prettyDate(memory.updated_at)}</span>
     </div>`).join('');
   list.querySelectorAll('.memory-row').forEach((row) => row.addEventListener('click', (event) => {
@@ -114,7 +114,7 @@ function openMemory(id) {
   state.editingId = id;
   $('memory-id').value = String(id); $('memory-title').value = memory.title; $('memory-category').value = memory.category;
   $('memory-scope').value = memory.scope || ''; $('memory-content').value = memory.content;
-  $('editor-heading').textContent = 'Edit memory'; $('editor-subtitle').textContent = `Memory #${id} · Updated ${new Date(memory.updated_at).toLocaleString()}`;
+  $('editor-heading').textContent = 'Edit memory'; $('editor-subtitle').textContent = `Memory #${id} · ${memory.source === 'automatic' ? 'Auto-saved by model' : 'Manually saved'} · Updated ${new Date(memory.updated_at).toLocaleString()}`;
   $('edit-state').textContent = 'EDITING'; $('edit-state').classList.add('editing'); $('delete-button').disabled = false;
   $('save-button').textContent = 'Save changes'; updateContentLength(); renderMemoryList();
 }

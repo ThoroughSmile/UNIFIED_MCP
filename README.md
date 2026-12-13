@@ -1,4 +1,4 @@
-# Unified Local AI MCP
+# UNIFIED PROJECT — MCP v1.0.0
 
 One local MCP server combining Workspace file access and persistent Memory. It exposes the same five model-facing tools:
 
@@ -27,10 +27,10 @@ Node 22.16 is required for the built-in `node:sqlite` module. The supported Node
 3. Install the declared dependencies:
 
    ```sh
-   npm install
+   npm ci
    ```
 
-   This repository currently does not include a committed `package-lock.json`, so `npm ci` is not available for a clean install. `npm install` resolves the versions allowed by `package.json`.
+   The committed `package-lock.json` pins the dependency tree for reproducible installs. Use `npm install` only when intentionally changing dependencies or regenerating the lockfile.
 
 4. The first start creates the local `data/` directory and its settings files. The first run creates three empty memory profiles: **Save File 1**, **Save File 2**, and **Save File 3**. **Save File 1** is selected by default.
 5. In MCP Manager, open the Unified MCP server and select the folder the model should be allowed to access. Restricted and Safe modes are the defaults. The standalone Windows workspace helper remains available as a fallback.
@@ -68,7 +68,11 @@ On Windows, run `tools/Start-Memory-Dashboard.cmd`. On any supported platform, r
 npm run dashboard
 ```
 
-Open `http://127.0.0.1:8765` in a browser. The dashboard lets you select the active memory profile, create/edit/delete entries, and copy selected entries between profiles. The MCP's `recall` and `remember` tools always use the profile currently selected in the dashboard.
+Open `http://127.0.0.1:8765` in a browser. The dashboard lets you select the active memory profile, create/edit/delete entries, and copy selected entries between profiles. The MCP's `recall` and `remember` tools always use the profile currently selected in the dashboard. At the start of each new chat, the model should call `recall` for an overview, then retrieve topic-specific memories when needed.
+
+`remember` is also the automatic memory-capture mechanism; no additional MCP tool is added. At the end of each user turn, the model should assess whether new durable preferences, stable non-sensitive context, long-term goals, project decisions or constraints, or meaningful progress should persist, and call the existing `remember` tool with `capture_mode: "automatic"` when appropriate. The general user profile is consolidated into a small set of reusable entries under the `user-profile` scope (Communication preferences, Stable context, and Long-term goals and interests); overview recall prioritizes these entries so they appear at the start of a new chat. Project decisions and progress remain under a scope named for the project. Reusing the same category, scope, and title updates an existing entry instead of creating duplicates. The tool records whether an entry was automatically captured or manually saved, and the dashboard makes that origin visible. Users can review, correct, or delete all entries in the dashboard.
+
+Automatic capture is model-initiated, not passive transcript recording: an MCP server does not independently receive the entire conversation. The connected model must support and choose to call the `remember` tool. Auto-capture should be conservative: do not store sensitive personal details, credentials, secrets, precise identifiers or addresses, speculation, private information about others, hidden reasoning, or temporary conversation details. Use `capture_mode: "explicit"` for user-requested saves; this is the default.
 
 ## Workspace settings
 
@@ -76,8 +80,10 @@ On Windows, open `tools/Open-Workspace-Control.cmd` to configure:
 
 - **Access scope:** Restricted to one folder, or unrestricted.
 - **Permission mode:** Safe (read/search only) or Operator (enables `edit`).
-- **Maximum lines per read:** 100–2,000; default 500.
-- **Maximum characters per read:** 4,000–120,000; default 32,000. This value is stored in `data/workspace-settings.json`.
+- **Maximum lines per read:** 100–2,000; default 100.
+- **Maximum characters per read:** 4,000–120,000; default 8,000. This value is stored in `data/workspace-settings.json`.
+
+A plain `read` uses a compact 100-line / 8,000-character default even when an older settings file contains larger legacy limits. Explicit line ranges may use the larger configured limits.
 
 The running MCP watches the settings file and reloads valid changes automatically. It rejects symlinked/non-regular settings directories and files, and files larger than 64 KB. Restricted mode and Safe Mode are the first-run defaults.
 
@@ -91,7 +97,9 @@ These permission settings apply only to Workspace file access: Safe Mode disable
 - Cached indexes are invalidated after edits and when file metadata changes. The cache is bounded by file count and total indexed lines.
 - Very large files that exceed the index threshold fall back to streaming reads.
 - Character limits never silently cut a line in half. Complete lines are returned, and the next line is reported for continuation. If a single line is too long, the tool reports that explicitly.
-- Search streams eligible text files rather than loading each file into memory. Searches can target a folder or one specific file; explicitly targeted files are streamed even when they exceed the recursive-search 1 MB content limit. Matching lines are returned with nearby context, and result or scan limits are reported.
+- For a large file or a single section, `read` accepts a `query` and optional `context_lines` (0–10, default 3). It returns up to six matching excerpts, merges nearby matches, and caps the whole focused response at 8,000 characters. This avoids loading hundreds of unrelated lines just to locate one function or setting.
+- Preferred model workflow: use `search` to locate a file/section across a workspace, then `read` with `query` for focused excerpts or with explicit `start_line` / `end_line` for a known range. Do not read an entire large source file merely to locate a single symbol.
+- Search streams eligible text files rather than loading each file into memory. Searches can target a folder or one specific file; explicitly targeted files are streamed even when they exceed the recursive-search 1 MB content limit. Exact-phrase matches remain supported, and multi-word queries also match lines containing all query terms in any order. Matching lines are returned with nearby context, and result or scan limits are reported.
 - Repeated identical reads/searches are detected within a short time window and receive a concise loop-protection response.
 - Both Windows (`\`) and POSIX (`/`) separators are recognized when interpreting relative move/rename destinations.
 
@@ -99,7 +107,8 @@ These permission settings apply only to Workspace file access: Safe Mode disable
 
 - Memory databases use SQLite WAL mode and a busy timeout so the dashboard and MCP can use profiles more reliably at the same time.
 - An FTS5 full-text index and SQLite triggers keep the search index synchronized with creates, updates, deletes, and copies.
-- `recall` retrieves only the requested number of relevant entries from SQLite rather than loading and ranking the entire database on every call.
+- `recall` uses FTS5 prefix-token matching, prioritizes entries containing all query terms, and fills remaining slots with relevant partial matches. The compatibility path uses weighted title/scope/content ranking. Overview recalls prioritize the consolidated `user-profile` entries so durable context is surfaced first. It retrieves only the requested number of entries rather than loading and ranking the full database when FTS5 is available.
+- Memory entries track whether they were manually saved or automatically captured by the model; existing databases are upgraded in place with existing entries marked manual.
 - If FTS5 is unavailable in a particular SQLite build, recall falls back to compatibility search.
 - Memory output is capped between complete entries rather than cutting a saved entry in half.
 
@@ -115,6 +124,21 @@ All machine-specific settings and databases live under `data/`:
 
 The `.gitignore` excludes runtime data, SQLite databases, dependencies, logs, temporary files and secrets. Commit source code and the safe examples in `config-examples/`, not the contents of `data/`.
 
+
+## Discord internet-search MCP endpoint
+
+The local stdio server remains unchanged for desktop clients. The Discord bot connects to a small Streamable HTTP endpoint on the Windows PC over the existing Tailscale network.
+
+- One tool is exposed: web_search.
+- Search uses DuckDuckGo's public HTML search page. No API key or search account is required.
+- Start it with npm run mcp:http or double-click tools/Start-Discord-MCP.cmd.
+- The bridge binds to the PC's Tailscale IPv4 address and accepts requests only from Tailscale IPv4 clients. It does not use a separate bearer token.
+- Endpoint: http://100.117.10.43:8766/mcp.
+
+The remote bridge exposes only web_search; it does not expose Workspace file operations or the globally selected Memory profile to shared Discord users. The original local stdio server retains its existing Workspace and Memory tools and also registers web_search.
+
+DuckDuckGo's public HTML interface is unofficial and may throttle or challenge automated requests. The search tool reports that clearly rather than inventing results.
+
 ## Tests
 
 Run:
@@ -123,6 +147,6 @@ Run:
 npm test
 ```
 
-The suite covers Windows-safe dashboard path construction, isolated memory profiles, SQLite create/update/copy/search, dashboard API protection, file indexing, UTF-8/CRLF handling, complete-line character limits, cache invalidation, direct-file and large-file search, live workspace-root changes, path separators, and repeated-request protection.
+The suite covers Windows-safe dashboard path construction, isolated memory profiles, SQLite create/update/copy/search, automatic-memory provenance and ranking, dashboard API protection, file indexing, UTF-8/CRLF handling, complete-line character limits, cache invalidation, direct-file and large-file search, order-independent multi-term workspace search, live workspace-root changes, path separators, and repeated-request protection.
 
 GitHub Actions runs the tests on Windows and Linux for the supported Node release lines. A live handshake with each MCP client should still be verified during installation on the target computer.
