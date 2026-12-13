@@ -12,6 +12,8 @@ const MAX_SEARCH_RESULTS = 30;
 const MAX_SEARCH_CHARS = 8_000;
 const MAX_SEARCH_FILES = 5_000;
 const MAX_SEARCH_FILE_BYTES = 1_000_000;
+const DEFAULT_READ_MATCHES = 6;
+const MAX_FOCUSED_READ_CHARS = 8_000;
 const SEARCH_SKIP_DIRECTORIES = new Set([
   '.git', 'node_modules', '.venv', 'venv', '__pycache__', '.pytest_cache',
   '.mypy_cache', '.ruff_cache', '.tox', '.turbo', '.parcel-cache', '.angular',
@@ -261,17 +263,20 @@ export async function registerWorkspaceTools(server, options = {}) {
   }
 
   server.registerTool('read', {
-    description: 'List a directory or read a text file. Returns exact line ranges and the file length. Repeated reads of the same unchanged file use a cached line index so requested ranges can be retrieved without rescanning earlier lines. In Restricted mode, relative paths start at the selected folder. In Unrestricted mode, relative paths start at the configured workspace folder; absolute paths can address other locations.',
+    description: 'List a directory or read a text file. For a large or unfamiliar file, use query to retrieve only matching sections with surrounding context; this is preferred over reading the whole file to locate one function or setting. Query matching supports exact phrases and multi-word terms on the same line. Otherwise use start_line/end_line after search has identified relevant lines. A plain read returns a compact default of at most 100 lines and 8,000 characters, even when larger workspace limits are configured; request a specific line range when more is needed. Repeated reads use a cached line index. In Restricted mode, relative paths start at the selected folder. In Unrestricted mode, relative paths start at the configured workspace folder; absolute paths can address other locations.',
     inputSchema: z.object({
       path: z.string().default('.'),
       start_line: z.number().int().min(1).optional(),
       end_line: z.number().int().min(1).optional(),
+      query: z.string().trim().min(1).max(200).optional(),
+      context_lines: z.number().int().min(0).max(10).default(3),
     }),
-  }, async ({ path: requestedPath, start_line, end_line }) => {
+  }, async ({ path: requestedPath, start_line, end_line, query, context_lines }) => {
     try {
       const currentSettings = await refreshSettings();
       const target = await resolveExistingPath(requestedPath, currentSettings, defaultWorkspaceRoot);
       const info = await stat(target);
+      if (query && !info.isFile()) throw new Error('Query-focused reading requires a text file path. Use search to find files within a folder.');
       const displayPath = currentSettings.accessMode === 'restricted'
         ? (path.relative(currentSettings.allowedRoot, target) || '.')
         : target;
@@ -286,14 +291,80 @@ export async function registerWorkspaceTools(server, options = {}) {
         return textResult(`${displayPath}\n${shown.join('\n')}${suffix}`);
       }
       if (!info.isFile()) throw new Error('Only folders and regular text files can be read.');
+      if (query && (start_line !== undefined || end_line !== undefined)) {
+        throw new Error('Use either query-focused reading or an explicit start_line/end_line range, not both.');
+      }
+      const fileVersion = [info.size, info.mtimeMs, info.ctimeMs].join(':');
+      if (query) {
+        const normalizedQuery = query.normalize('NFKC').toLocaleLowerCase();
+        const repeatedKey = target + '|' + fileVersion + '|query:' + normalizedQuery + '|context:' + context_lines;
+        const repeated = repeatedReads(repeatedKey);
+        if (repeated > 2) {
+          return errorResult(new Error('This exact focused read has already been returned twice without the file changing. Use the previous result or change the query.'));
+        }
+        const terms = tokenizeSearchQuery(query);
+        const matches = await findTextMatches(target, normalizedQuery, terms, DEFAULT_READ_MATCHES);
+        if (!matches.length) return textResult(displayPath + '\nNo matching lines found for query: ' + query + '.');
+
+        const groups = [];
+        for (const match of matches) {
+          const previous = groups.at(-1);
+          if (previous && match.lineNumber - context_lines <= previous.lastMatch + context_lines + 1) {
+            previous.lastMatch = match.lineNumber;
+            previous.matchLines.push(match.lineNumber);
+          } else {
+            groups.push({ firstMatch: match.lineNumber, lastMatch: match.lineNumber, matchLines: [match.lineNumber] });
+          }
+        }
+
+        const sections = [];
+        let outputChars = displayPath.length + query.length + 80;
+        let omittedSections = 0;
+        for (const group of groups) {
+          const first = Math.max(1, group.firstMatch - context_lines);
+          const last = group.lastMatch + context_lines;
+          const excerpt = await readFileRange(target, first, last, {
+            maxReadLines: last - first + 1,
+            maxReadChars: Math.min(currentSettings.maxReadChars, MAX_FOCUSED_READ_CHARS),
+          });
+          const header = 'Matched line' + (group.matchLines.length === 1 ? '' : 's') + ' ' + group.matchLines.join(', ') + ' (excerpt ' + first + '-' + excerpt.endLine + '):';
+          const block = header + '\n' + excerpt.selected.join('\n');
+          const extra = block.length + (sections.length ? 2 : 0);
+          if (!excerpt.selected.length || outputChars + extra > MAX_FOCUSED_READ_CHARS) {
+            omittedSections += 1;
+            continue;
+          }
+          sections.push(block);
+          outputChars += extra;
+        }
+        if (!sections.length) {
+          return textResult(displayPath + '\nMatches were found, but their surrounding lines exceed the focused-read output limit. Reduce context_lines or use an explicit line range.');
+        }
+        let note = '';
+        if (omittedSections) {
+          note = '\n\n' + omittedSections + ' additional matching section(s) were omitted to keep this focused read under '
+            + MAX_FOCUSED_READ_CHARS.toLocaleString() + ' characters. Narrow the query or reduce context_lines.';
+        }
+        return textResult(displayPath + '\nFocused results for "' + query + '" (' + matches.length
+          + ' matching lines):\n\n' + sections.join('\n\n') + note);
+      }
+      const first = start_line ?? 1;
+      // Keep implicit reads compact even when an older settings file contains
+      // the former 500-line / 32 KB defaults. Explicit ranges can use user limits.
+      const implicitRead = end_line === undefined;
+      const readLimits = {
+        ...currentSettings,
+        maxReadLines: implicitRead ? Math.min(currentSettings.maxReadLines, DEFAULT_MAX_READ_LINES) : currentSettings.maxReadLines,
+        maxReadChars: implicitRead ? Math.min(currentSettings.maxReadChars, DEFAULT_MAX_READ_CHARS) : currentSettings.maxReadChars,
+      };
+      const requestedLast = end_line ?? (first + readLimits.maxReadLines - 1);
       const first = start_line ?? 1;
       const requestedLast = end_line ?? (first + currentSettings.maxReadLines - 1);
-      const fileVersion = `${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
       const repeated = repeatedReads(`${target}|${fileVersion}|${first}|${requestedLast}`);
       if (repeated > 2) {
         return errorResult(new Error('Loop protection: this exact file range has already been returned twice without the file changing. Use the previous result or request a different range.'));
       }
-      const result = await readFileRange(target, first, requestedLast, currentSettings);
+      const result = await readFileRange(target, first, requestedLast, readLimits);
       if (!result.selected.length) {
         if (result.lineTooLong) {
           return textResult(`${displayPath}\nLine ${result.blockedLine ?? first} exceeds the current ${currentSettings.maxReadChars.toLocaleString()}-character read limit. Increase the character limit or request a later line. No partial line was returned.`);
@@ -301,10 +372,11 @@ export async function registerWorkspaceTools(server, options = {}) {
         return textResult(`${displayPath}\nNo lines returned. The file contains ${result.totalLines} lines; requested start_line ${first} is past its end.`);
       }
       const notices = [];
-      if (result.capped) notices.push(`The request was capped at ${currentSettings.maxReadLines} lines.`);
+      if (result.capped) notices.push(`The request was capped at ${readLimits.maxReadLines} lines.`);
       if (result.moreLines) notices.push(`More lines remain. The next line is ${result.nextLine}; the file contains ${result.totalLines} lines.`);
-      if (result.lineTooLong) notices.push(`Line ${result.blockedLine ?? result.nextLine} alone exceeds the ${currentSettings.maxReadChars.toLocaleString()}-character limit; no partial line was returned.`);
-      else if (result.truncated) notices.push(`The response reached the ${currentSettings.maxReadChars.toLocaleString()}-character output limit. Only complete lines were returned; continue at the reported next line.`);
+      if (result.lineTooLong) notices.push(`Line ${result.blockedLine ?? result.nextLine} alone exceeds the ${readLimits.maxReadChars.toLocaleString()}-character limit; no partial line was returned.`);
+      else if (result.truncated) notices.push(`The response reached the ${readLimits.maxReadChars.toLocaleString()}-character output limit. Only complete lines were returned; continue at the reported next line.`);
+      if (implicitRead && result.moreLines) notices.push('This was a compact default read. Use query to retrieve a matching section, or request an explicit line range for more context.');
       if (result.indexFallback) notices.push('This very large file used sequential reading because a full line index would be too large to cache.');
       const header = `${displayPath}\nLines ${first}-${result.endLine} of ${result.totalLines ?? 'at least ' + result.endLine}:`;
       return textResult(`${header}\n${result.selected.join('\n')}${notices.length ? `\n\n${notices.join(' ')}` : ''}`);
