@@ -80,8 +80,10 @@ On Windows, open `tools/Open-Workspace-Control.cmd` to configure:
 
 - **Access scope:** Restricted to one folder, or unrestricted.
 - **Permission mode:** Safe (read/search only) or Operator (enables `edit`).
-- **Maximum lines per read:** 100–2,000; default 500.
-- **Maximum characters per read:** 4,000–120,000; default 32,000. This value is stored in `data/workspace-settings.json`.
+- **Maximum lines per read:** 100–2,000; default 100.
+- **Maximum characters per read:** 4,000–120,000; default 8,000. This value is stored in `data/workspace-settings.json`.
+
+A plain `read` uses a compact 100-line / 8,000-character default even when an older settings file contains larger legacy limits. Explicit line ranges may use the larger configured limits.
 
 The running MCP watches the settings file and reloads valid changes automatically. It rejects symlinked/non-regular settings directories and files, and files larger than 64 KB. Restricted mode and Safe Mode are the first-run defaults.
 
@@ -95,6 +97,8 @@ These permission settings apply only to Workspace file access: Safe Mode disable
 - Cached indexes are invalidated after edits and when file metadata changes. The cache is bounded by file count and total indexed lines.
 - Very large files that exceed the index threshold fall back to streaming reads.
 - Character limits never silently cut a line in half. Complete lines are returned, and the next line is reported for continuation. If a single line is too long, the tool reports that explicitly.
+- For a large file or a single section, `read` accepts a `query` and optional `context_lines` (0–10, default 3). It returns up to six matching excerpts, merges nearby matches, and caps the whole focused response at 8,000 characters. This avoids loading hundreds of unrelated lines just to locate one function or setting.
+- Preferred model workflow: use `search` to locate a file/section across a workspace, then `read` with `query` for focused excerpts or with explicit `start_line` / `end_line` for a known range. Do not read an entire large source file merely to locate a single symbol.
 - Search streams eligible text files rather than loading each file into memory. Searches can target a folder or one specific file; explicitly targeted files are streamed even when they exceed the recursive-search 1 MB content limit. Exact-phrase matches remain supported, and multi-word queries also match lines containing all query terms in any order. Matching lines are returned with nearby context, and result or scan limits are reported.
 - Repeated identical reads/searches are detected within a short time window and receive a concise loop-protection response.
 - Both Windows (`\`) and POSIX (`/`) separators are recognized when interpreting relative move/rename destinations.

@@ -18,8 +18,8 @@ async function makeTempFile(content) {
 
 test('normalizes workspace settings and supplies bounded read defaults', () => {
   const settings = normalizeWorkspaceSettings({ accessMode: 'restricted', allowedRoot: '.', permissionMode: 'safe' }, '/tmp');
-  assert.equal(settings.maxReadLines, 500);
-  assert.equal(settings.maxReadChars, 32_000);
+  assert.equal(settings.maxReadLines, 100);
+  assert.equal(settings.maxReadChars, 8_000);
   assert.throws(() => normalizeWorkspaceSettings({ accessMode: 'restricted', allowedRoot: '.', permissionMode: 'safe', maxReadLines: 10 }, '/tmp'));
   assert.throws(() => normalizeWorkspaceSettings({ accessMode: 'restricted', allowedRoot: '.', permissionMode: 'safe', maxReadChars: 2 }, '/tmp'));
 });

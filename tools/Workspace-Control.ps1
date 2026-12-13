@@ -13,8 +13,8 @@ $defaults = [ordered]@{
     workspaceRoot = $(if ($env:WORKSPACE_ROOT) { $env:WORKSPACE_ROOT } else { $projectRoot })
     allowedRoot = $(if ($env:WORKSPACE_ROOT) { $env:WORKSPACE_ROOT } else { $projectRoot })
     permissionMode = 'safe'
-    maxReadLines = 500
-    maxReadChars = 32000
+    maxReadLines = 100
+    maxReadChars = 8000
 }
 try {
     if (Test-Path -LiteralPath $configPath) {
