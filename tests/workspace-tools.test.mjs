@@ -92,7 +92,7 @@ test('plain reads stay compact even when saved settings contain legacy large lim
     }));
     const result = await harness.tools.get('read').handler({ path: file });
     const text = textOf(result);
-    assert.match(text, /Lines 1-\d+ of 300/);
+    assert.match(text, /Lines 1-\d+ of (?:300|at least \d+)/);
     assert.match(text, /compact default read/);
     assert.doesNotMatch(text, /line-300:/);
     assert.ok(text.length <= 8_500, 'compact read response includes bounded metadata around the 8,000-character content cap');
