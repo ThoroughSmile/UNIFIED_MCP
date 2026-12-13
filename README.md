@@ -124,6 +124,22 @@ All machine-specific settings and databases live under `data/`:
 
 The `.gitignore` excludes runtime data, SQLite databases, dependencies, logs, temporary files and secrets. Commit source code and the safe examples in `config-examples/`, not the contents of `data/`.
 
+
+## Discord web-search MCP endpoint
+
+The local stdio server remains unchanged for desktop MCP clients. A separate, restricted Streamable HTTP endpoint is available for the Discord bot:
+
+- Start it with `npm run mcp:http`.
+- It binds only to the configured Tailscale IPv4 address, never to all network interfaces.
+- It requires a bearer token (`UNIFIED_MCP_HTTP_TOKEN`, minimum 32 characters).
+- It exposes only `wikipedia_random_article`, `wikipedia_search`, and `web_search`. It does not expose Workspace `read/search/edit` or the globally selected Memory `recall/remember` tools to shared Discord users.
+- Default endpoint: `http://100.117.10.43:8766/mcp` (override with `UNIFIED_MCP_HTTP_HOST` and `UNIFIED_MCP_HTTP_PORT`).
+- Set the same token as `MCP_SERVER_TOKEN` in the Discord bot's private `.env`.
+
+Wikipedia lookup is available without an API key. General web search uses the Brave Search API; set `BRAVE_SEARCH_API_KEY` in this machine's environment. Keep both the Brave key and MCP bearer token out of source control.
+
+This restriction is intentional: the existing Memory tools select one global profile. They must not be exposed to a multi-user Discord bot until a per-server/per-user memory adapter is implemented. The HTTP endpoint uses Streamable HTTP and is intended to be reachable only through the Tailscale tailnet.
+
 ## Tests
 
 Run:
