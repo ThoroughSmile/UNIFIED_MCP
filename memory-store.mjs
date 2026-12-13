@@ -495,8 +495,15 @@ export function listMemoriesForModel(query, category, limit = 8) {
     } else {
       const categorySql = category ? 'WHERE category = ?' : '';
       const order = `ORDER BY CASE WHEN scope = 'user-profile' THEN 0 ELSE 1 END,
+        CASE WHEN scope = 'user-profile' THEN
+          CASE title COLLATE NOCASE
+            WHEN 'Communication preferences' THEN 0
+            WHEN 'Stable context' THEN 1
+            WHEN 'Long-term goals and interests' THEN 2
+            ELSE 3
+          END ELSE 0 END,
         CASE category WHEN 'general' THEN 0 WHEN 'project' THEN 1 ELSE 2 END,
-        updated_at DESC`;
+        updated_at DESC, title COLLATE NOCASE`;
       memories = category
         ? db.prepare(`SELECT id, category, scope, title, content, updated_at, source FROM memories ${categorySql} ${order} LIMIT ?`).all(category, limit)
         : db.prepare(`SELECT id, category, scope, title, content, updated_at, source FROM memories ${order} LIMIT ?`).all(limit);
