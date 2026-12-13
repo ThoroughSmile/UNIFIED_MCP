@@ -1,6 +1,6 @@
 {
   "name": "unified-local-ai-mcp",
-  "version": "1.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "Combined local Workspace and persistent Memory MCP server with a browser memory dashboard.",
