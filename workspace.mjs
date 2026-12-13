@@ -358,8 +358,6 @@ export async function registerWorkspaceTools(server, options = {}) {
         maxReadChars: implicitRead ? Math.min(currentSettings.maxReadChars, DEFAULT_MAX_READ_CHARS) : currentSettings.maxReadChars,
       };
       const requestedLast = end_line ?? (first + readLimits.maxReadLines - 1);
-      const first = start_line ?? 1;
-      const requestedLast = end_line ?? (first + currentSettings.maxReadLines - 1);
       const repeated = repeatedReads(`${target}|${fileVersion}|${first}|${requestedLast}`);
       if (repeated > 2) {
         return errorResult(new Error('Loop protection: this exact file range has already been returned twice without the file changing. Use the previous result or request a different range.'));
