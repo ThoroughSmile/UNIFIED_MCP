@@ -49,6 +49,30 @@ test('search can target a .py.txt file directly and returns multiple matching li
   }
 });
 
+test('search matches all query terms on one line regardless of their order', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'unified-search-terms-'));
+  const file = path.join(root, 'memory-notes.txt');
+  await writeFile(file, [
+    'A persistent profile should preserve useful preferences across sessions.',
+    'This line mentions a profile and sessions, but not the other query terms.',
+    '',
+  ].join('\n'));
+  const harness = await createHarness(root);
+  try {
+    const result = await harness.tools.get('search').handler({
+      query: 'sessions persistent preferences',
+      path: root,
+      limit: 20,
+    });
+    const text = textOf(result);
+    assert.match(text, /memory-notes\.txt:1:/);
+    assert.doesNotMatch(text, /memory-notes\.txt:2:/);
+  } finally {
+    await harness.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('unrestricted relative paths use workspaceRoot changes without restarting the tool server', async () => {
   const rootA = await mkdtemp(path.join(os.tmpdir(), 'unified-root-a-'));
   const rootB = await mkdtemp(path.join(os.tmpdir(), 'unified-root-b-'));

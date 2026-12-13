@@ -27,10 +27,10 @@ Node 22.16 is required for the built-in `node:sqlite` module. The supported Node
 3. Install the declared dependencies:
 
    ```sh
-   npm install
+   npm ci
    ```
 
-   This repository currently does not include a committed `package-lock.json`, so `npm ci` is not available for a clean install. `npm install` resolves the versions allowed by `package.json`.
+   The committed `package-lock.json` pins the dependency tree for reproducible installs. Use `npm install` only when intentionally changing dependencies or regenerating the lockfile.
 
 4. The first start creates the local `data/` directory and its settings files. The first run creates three empty memory profiles: **Save File 1**, **Save File 2**, and **Save File 3**. **Save File 1** is selected by default.
 5. In MCP Manager, open the Unified MCP server and select the folder the model should be allowed to access. Restricted and Safe modes are the defaults. The standalone Windows workspace helper remains available as a fallback.
@@ -68,7 +68,11 @@ On Windows, run `tools/Start-Memory-Dashboard.cmd`. On any supported platform, r
 npm run dashboard
 ```
 
-Open `http://127.0.0.1:8765` in a browser. The dashboard lets you select the active memory profile, create/edit/delete entries, and copy selected entries between profiles. The MCP's `recall` and `remember` tools always use the profile currently selected in the dashboard.
+Open `http://127.0.0.1:8765` in a browser. The dashboard lets you select the active memory profile, create/edit/delete entries, and copy selected entries between profiles. The MCP's `recall` and `remember` tools always use the profile currently selected in the dashboard. At the start of each new chat, the model should call `recall` for an overview, then retrieve topic-specific memories when needed.
+
+`remember` is also the automatic memory-capture mechanism; no additional MCP tool is added. The model should proactively call the existing `remember` tool with `capture_mode: "automatic"` when a user directly shares durable preferences, stable non-sensitive context, long-term goals, project decisions or constraints, or meaningful progress that will matter in later chats. The tool records whether an entry was automatically captured or manually saved, and the dashboard makes that origin visible. Reusing the same category, scope, and title updates an existing entry instead of creating duplicates. Users can review, correct, or delete all entries in the dashboard.
+
+Automatic capture is model-initiated, not passive transcript recording: an MCP server does not independently receive the entire conversation. The connected model must support and choose to call the `remember` tool. Auto-capture should be conservative: do not store sensitive personal details, credentials, secrets, precise identifiers or addresses, speculation, private information about others, hidden reasoning, or temporary conversation details. Use `capture_mode: "explicit"` for user-requested saves; this is the default.
 
 ## Workspace settings
 
@@ -91,7 +95,7 @@ These permission settings apply only to Workspace file access: Safe Mode disable
 - Cached indexes are invalidated after edits and when file metadata changes. The cache is bounded by file count and total indexed lines.
 - Very large files that exceed the index threshold fall back to streaming reads.
 - Character limits never silently cut a line in half. Complete lines are returned, and the next line is reported for continuation. If a single line is too long, the tool reports that explicitly.
-- Search streams eligible text files rather than loading each file into memory. Searches can target a folder or one specific file; explicitly targeted files are streamed even when they exceed the recursive-search 1 MB content limit. Matching lines are returned with nearby context, and result or scan limits are reported.
+- Search streams eligible text files rather than loading each file into memory. Searches can target a folder or one specific file; explicitly targeted files are streamed even when they exceed the recursive-search 1 MB content limit. Exact-phrase matches remain supported, and multi-word queries also match lines containing all query terms in any order. Matching lines are returned with nearby context, and result or scan limits are reported.
 - Repeated identical reads/searches are detected within a short time window and receive a concise loop-protection response.
 - Both Windows (`\`) and POSIX (`/`) separators are recognized when interpreting relative move/rename destinations.
 
@@ -99,7 +103,8 @@ These permission settings apply only to Workspace file access: Safe Mode disable
 
 - Memory databases use SQLite WAL mode and a busy timeout so the dashboard and MCP can use profiles more reliably at the same time.
 - An FTS5 full-text index and SQLite triggers keep the search index synchronized with creates, updates, deletes, and copies.
-- `recall` retrieves only the requested number of relevant entries from SQLite rather than loading and ranking the entire database on every call.
+- `recall` uses FTS5 prefix-token matching, prioritizes entries containing all query terms, and fills remaining slots with relevant partial matches. The compatibility path uses weighted title/scope/content ranking. It retrieves only the requested number of entries rather than loading and ranking the full database when FTS5 is available.
+- Memory entries track whether they were manually saved or automatically captured by the model; existing databases are upgraded in place with existing entries marked manual.
 - If FTS5 is unavailable in a particular SQLite build, recall falls back to compatibility search.
 - Memory output is capped between complete entries rather than cutting a saved entry in half.
 
@@ -123,6 +128,6 @@ Run:
 npm test
 ```
 
-The suite covers Windows-safe dashboard path construction, isolated memory profiles, SQLite create/update/copy/search, dashboard API protection, file indexing, UTF-8/CRLF handling, complete-line character limits, cache invalidation, direct-file and large-file search, live workspace-root changes, path separators, and repeated-request protection.
+The suite covers Windows-safe dashboard path construction, isolated memory profiles, SQLite create/update/copy/search, automatic-memory provenance and ranking, dashboard API protection, file indexing, UTF-8/CRLF handling, complete-line character limits, cache invalidation, direct-file and large-file search, order-independent multi-term workspace search, live workspace-root changes, path separators, and repeated-request protection.
 
 GitHub Actions runs the tests on Windows and Linux for the supported Node release lines. A live handshake with each MCP client should still be verified during installation on the target computer.

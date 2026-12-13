@@ -14,12 +14,16 @@ const MAX_SEARCH_FILES = 5_000;
 const MAX_SEARCH_FILE_BYTES = 1_000_000;
 const SEARCH_SKIP_DIRECTORIES = new Set([
   '.git', 'node_modules', '.venv', 'venv', '__pycache__', '.pytest_cache',
-  '.mypy_cache', 'dist', 'build', '.next', '.cache',
+  '.mypy_cache', '.ruff_cache', '.tox', '.turbo', '.parcel-cache', '.angular',
+  '.nuxt', '.svelte-kit', '.vite', '.pnpm-store', 'coverage', 'target',
+  'bower_components', 'vendor', 'Pods', 'DerivedData', 'dist', 'build', '.next', '.cache',
 ]);
 const SEARCH_SKIP_EXTENSIONS = new Set([
   '.sqlite', '.sqlite3', '.db', '.pyc', '.pyo', '.exe', '.dll', '.png',
   '.jpg', '.jpeg', '.gif', '.webp', '.pdf', '.zip', '.7z', '.mp3', '.mp4',
-  '.wav', '.ico', '.parquet', '.bin',
+  '.wav', '.ico', '.parquet', '.bin', '.doc', '.docx', '.xls', '.xlsx',
+  '.ppt', '.pptx', '.odt', '.ods', '.odp', '.tar', '.gz', '.bz2', '.xz',
+  '.rar', '.class', '.o', '.so', '.dylib', '.wasm', '.iso', '.dmg',
 ]);
 
 function textResult(text) {
@@ -178,7 +182,12 @@ async function walkFiles(startDirectory, state, onFile) {
   }
 }
 
-async function findTextMatches(filePath, needle, maxMatches = 3) {
+function tokenizeSearchQuery(query) {
+  return [...new Set(String(query ?? '').normalize('NFKC').toLocaleLowerCase()
+    .split(/[^\p{L}\p{N}]+/u).filter(Boolean))];
+}
+
+async function findTextMatches(filePath, needle, terms, maxMatches = 3) {
   const input = createReadStream(filePath, { encoding: 'utf8' });
   const lines = createInterface({ input, crlfDelay: Infinity });
   const matches = [];
@@ -186,9 +195,12 @@ async function findTextMatches(filePath, needle, maxMatches = 3) {
   try {
     for await (const line of lines) {
       lineNumber += 1;
-      const lowerLine = line.toLocaleLowerCase();
-      const matchIndex = lowerLine.indexOf(needle);
-      if (matchIndex !== -1) {
+      const lowerLine = line.normalize('NFKC').toLocaleLowerCase();
+      const phraseIndex = lowerLine.indexOf(needle);
+      const termIndexes = terms.map((term) => lowerLine.indexOf(term));
+      const allTermsMatch = terms.length > 1 && termIndexes.every((index) => index !== -1);
+      if (phraseIndex !== -1 || allTermsMatch) {
+        const matchIndex = phraseIndex !== -1 ? phraseIndex : Math.min(...termIndexes);
         const start = Math.max(0, matchIndex - 100);
         const end = Math.min(line.length, start + 240);
         const snippet = `${start > 0 ? '…' : ''}${line.slice(start, end).trim()}${end < line.length ? '…' : ''}`;
@@ -300,7 +312,7 @@ export async function registerWorkspaceTools(server, options = {}) {
   });
 
   server.registerTool('search', {
-    description: 'Search file names and text contents under a directory, or search one explicitly named file. Matching is case-insensitive literal substring matching. Returns up to three matching lines per file, with the match shown in long-line snippets. Recursive directory searches skip common generated/dependency folders, binary file types, and files over 1 MB; a directly selected file is streamed regardless of size. In Restricted mode, relative paths start at the selected folder. In Unrestricted mode, relative paths start at the configured workspace folder; absolute paths can address other locations.',
+    description: 'Search file names and text contents under a directory, or search one explicitly named file. Matching is case-insensitive: an exact phrase matches as before, and multi-word queries also match lines containing every query term in any order. Returns up to three matching lines per file with nearby context. Recursive searches skip generated/dependency folders, common non-text formats, and files over 1 MB; a directly selected file is streamed regardless of size. In Restricted mode, relative paths start at the selected folder. In Unrestricted mode, relative paths start at the configured workspace folder; absolute paths can address other locations.',
     inputSchema: z.object({
       query: z.string().min(1).max(200),
       path: z.string().default('.'),
@@ -316,7 +328,8 @@ export async function registerWorkspaceTools(server, options = {}) {
       if (repeated > 2) {
         return errorResult(new Error('Loop protection: this exact search was already run twice recently. Use the previous results or change the search terms or folder.'));
       }
-      const needle = query.toLocaleLowerCase();
+      const needle = query.normalize('NFKC').toLocaleLowerCase();
+      const terms = tokenizeSearchQuery(query);
       const state = {
         filesVisited: 0, directoriesSkipped: 0, filesSkippedByType: 0,
         oversizedFilesSkipped: 0, unreadableFilesSkipped: 0,
@@ -327,7 +340,8 @@ export async function registerWorkspaceTools(server, options = {}) {
         const displayPath = currentSettings.accessMode === 'restricted'
           ? (path.relative(currentSettings.allowedRoot, fullPath) || path.basename(fullPath))
           : fullPath;
-        if (name.toLocaleLowerCase().includes(needle)) {
+        const lowerName = name.normalize('NFKC').toLocaleLowerCase();
+        if (lowerName.includes(needle) || (terms.length > 1 && terms.every((term) => lowerName.includes(term)))) {
           state.results.push(`${displayPath} [filename match]`);
           return;
         }
@@ -341,7 +355,7 @@ export async function registerWorkspaceTools(server, options = {}) {
             state.oversizedFilesSkipped += 1;
             return;
           }
-          const matches = await findTextMatches(fullPath, needle);
+          const matches = await findTextMatches(fullPath, needle, terms);
           for (const match of matches) {
             state.results.push(`${displayPath}:${match.lineNumber}: ${match.snippet}`);
             if (state.results.length >= limit) break;

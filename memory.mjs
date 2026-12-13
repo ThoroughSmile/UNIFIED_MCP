@@ -5,7 +5,7 @@ const categories = z.enum(['general', 'project', 'progress']);
 
 export function registerMemoryTools(server) {
   server.registerTool('recall', {
-    description: 'Retrieve relevant saved information from the memory file currently selected by the user in the Memory Dashboard. At the beginning of a new chat, recall once before answering. Use a concise topic query when relevant; omit query for an overview.',
+    description: 'Retrieve relevant saved information from the memory file currently selected by the user in the Memory Dashboard. At the beginning of every new chat, recall once before answering: omit query for a short profile/overview, then use a concise topic query when a specific project or topic becomes relevant. The active file is user-selected; never assume other profiles are active.',
     inputSchema: z.object({
       query: z.string().trim().max(200).optional(),
       category: categories.optional(),
@@ -21,7 +21,8 @@ export function registerMemoryTools(server) {
       let outputChars = 0;
       let omitted = 0;
       for (const memory of memories) {
-        const entry = `[${memory.category}${memory.scope ? ` | ${memory.scope}` : ''}] ${memory.title} (ID ${memory.id})\n${memory.content}`;
+        const origin = memory.source === 'automatic' ? 'auto-saved' : 'user-saved';
+        const entry = `[${memory.category}${memory.scope ? ` | ${memory.scope}` : ''} | ${origin}] ${memory.title} (ID ${memory.id})\n${memory.content}`;
         const extra = entry.length + (entries.length ? 2 : 0);
         if (outputChars + extra > 6_500) { omitted += 1; continue; }
         entries.push(entry);
@@ -36,17 +37,23 @@ export function registerMemoryTools(server) {
   });
 
   server.registerTool('remember', {
-    description: 'Save useful durable information to the memory file currently selected by the user. Reuse the same category, scope, and title for an existing topic so it is updated rather than duplicated. Do not save transcripts, hidden reasoning, credentials, or trivial temporary details.',
+    description: 'Save durable information to the memory file currently selected by the user. This same remember tool supports both explicit saves and automatic memory capture; do not create separate entries for repeated facts. Proactively use capture_mode="automatic" when the user directly states a durable preference, communication style, stable non-sensitive context, long-term goal, project decision or constraint, or meaningful progress that will matter in future chats, even when they did not say "remember this". Summarize the useful fact in the user’s own terms, reuse the same category/scope/title identity to update it, and save only genuinely useful context. Do not automatically save sensitive personal information, health/financial/legal/sexual/religious/political details, credentials, secrets, precise identifiers or addresses, speculation, private information about other people, full transcripts, hidden reasoning, or temporary details. When uncertain whether something should persist, ask before saving. Use capture_mode="explicit" for a user-requested save. Keep the memory concise and useful across chat windows.',
     inputSchema: z.object({
       category: categories,
       scope: z.string().trim().max(120).optional().default(''),
       title: z.string().trim().min(1).max(120),
       content: z.string().trim().min(1).max(6_000),
+      capture_mode: z.enum(['explicit', 'automatic']).default('explicit'),
     }),
   }, async (input) => {
     try {
-      const saved = saveMemoryForModel(input);
-      return { content: [{ type: 'text', text: `${saved.saved === 'created' ? 'Saved' : 'Updated'} memory ${saved.id} in ${saved.fileName}: ${input.title}.` }] };
+      const saved = saveMemoryForModel({
+        ...input,
+        source: input.capture_mode === 'automatic' ? 'automatic' : 'manual',
+      });
+      const action = saved.saved === 'created' ? 'saved' : 'updated';
+      const prefix = saved.source === 'automatic' ? 'Automatically' : 'Explicitly';
+      return { content: [{ type: 'text', text: `${prefix} ${action} memory ${saved.id} in ${saved.fileName}: ${input.title}.` }] };
     } catch (error) {
       return { isError: true, content: [{ type: 'text', text: `Memory save failed: ${error.message}` }] };
     }
