@@ -14,8 +14,16 @@ function createRegistry(options = {}) {
   return tools;
 }
 
-test('registers only the three intended remote-safe web tools', () => {
+test('registers Wikipedia tools without a provider key', () => {
   const tools = createRegistry();
+  assert.deepEqual([...tools.keys()], [
+    'wikipedia_random_article',
+    'wikipedia_search',
+  ]);
+});
+
+test('registers general web search when a Brave key is configured', () => {
+  const tools = createRegistry({ braveApiKey: 'test-key' });
   assert.deepEqual([...tools.keys()], [
     'wikipedia_random_article',
     'wikipedia_search',
