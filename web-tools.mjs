@@ -85,36 +85,35 @@ export function registerWebTools(server, options = {}) {
     }
   });
 
-  server.registerTool('web_search', {
-    description: 'Search the wider public web for current pages, facts, documentation, news, or sources. Returns ranked titles, URLs, and snippets. Requires BRAVE_SEARCH_API_KEY to be configured on the MCP host. For Wikipedia-only searches use wikipedia_search instead.',
-    inputSchema: z.object({
+  if (braveApiKey) {
+    server.registerTool('web_search', {
+      description: 'Search the wider public web for current pages, facts, documentation, news, or sources. Returns ranked titles, URLs, and snippets. This tool is available only when BRAVE_SEARCH_API_KEY is configured on the MCP host. For Wikipedia-only searches use wikipedia_search instead.',
+      inputSchema: z.object({
       query: z.string().trim().min(1).max(300),
       count: z.number().int().min(1).max(8).default(5),
       freshness: z.enum(['pd', 'pw', 'pm', 'py']).optional(),
-    }),
-  }, async ({ query, count, freshness }) => {
-    if (!braveApiKey) {
-      return errorResult('General web search is not configured. Add BRAVE_SEARCH_API_KEY to the MCP host environment. Wikipedia search tools are available without a key.');
-    }
-    try {
-      const url = new URL(BRAVE_API);
-      url.searchParams.set('q', query);
-      url.searchParams.set('count', String(count));
-      if (freshness) url.searchParams.set('freshness', freshness);
-      const payload = await fetchJson(fetchImpl, url, {
+      }),
+    }, async ({ query, count, freshness }) => {
+      try {
+        const url = new URL(BRAVE_API);
+        url.searchParams.set('q', query);
+        url.searchParams.set('count', String(count));
+        if (freshness) url.searchParams.set('freshness', freshness);
+        const payload = await fetchJson(fetchImpl, url, {
         headers: { 'X-Subscription-Token': braveApiKey, Accept: 'application/json' },
       });
-      const results = payload?.web?.results;
-      if (!Array.isArray(results) || !results.length) return textResult(`No web results found for: ${query}`);
-      const lines = results.slice(0, count).map((item, index) => {
-        const title = String(item.title || 'Untitled').replace(/\s+/g, ' ').trim();
-        const snippet = String(item.description || '').replace(/\s+/g, ' ').trim();
-        const pageUrl = String(item.url || '');
-        return `${index + 1}. ${title}\n   ${pageUrl}${snippet ? `\n   ${snippet}` : ''}`;
+        const results = payload?.web?.results;
+        if (!Array.isArray(results) || !results.length) return textResult(`No web results found for: ${query}`);
+        const lines = results.slice(0, count).map((item, index) => {
+          const title = String(item.title || 'Untitled').replace(/\s+/g, ' ').trim();
+          const snippet = String(item.description || '').replace(/\s+/g, ' ').trim();
+          const pageUrl = String(item.url || '');
+          return `${index + 1}. ${title}\n   ${pageUrl}${snippet ? `\n   ${snippet}` : ''}`;
       });
-      return textResult(`Web search results for "${query}":\n\n${lines.join('\n\n')}`);
-    } catch (error) {
-      return errorResult(`Web search failed: ${error.message}`);
-    }
-  });
+        return textResult(`Web search results for "${query}":\n\n${lines.join('\n\n')}`);
+      } catch (error) {
+        return errorResult(`Web search failed: ${error.message}`);
+      }
+    });
+  }
 }
