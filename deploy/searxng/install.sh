@@ -23,28 +23,39 @@ if [[ "$A" != "100" || ! "$B" =~ ^[0-9]+$ ]] || (( B < 64 || B > 127 )); then
   exit 1
 fi
 
-if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
-  echo "Installing Ubuntu Docker Engine and Compose packages..."
+if [[ ! -f /etc/os-release ]] || ! grep -Eq '^(ID=ubuntu|ID=debian)' /etc/os-release; then
+  echo "This installer supports Ubuntu and Debian."
+  exit 1
+fi
+
+NEED_APT_UPDATE=false
+if ! command -v docker >/dev/null 2>&1; then
+  NEED_APT_UPDATE=true
   apt-get update
-  apt-get install -y docker.io docker-compose-v2
+  apt-get install -y docker.io
+fi
+if ! docker compose version >/dev/null 2>&1; then
+  if [[ "$NEED_APT_UPDATE" != "true" ]]; then apt-get update; fi
+  apt-get install -y docker-compose-v2
 fi
 
 systemctl enable --now docker
 
-if ! command -v curl >/dev/null 2>&1; then
-  apt-get update
-  apt-get install -y curl
-fi
-if ! command -v openssl >/dev/null 2>&1; then
-  apt-get update
-  apt-get install -y openssl
-fi
-if ! command -v python3 >/dev/null 2>&1; then
-  apt-get update
-  apt-get install -y python3
-fi
+for dependency in curl openssl python3; do
+  if ! command -v "$dependency" >/dev/null 2>&1; then
+    if [[ "$NEED_APT_UPDATE" != "true" ]]; then
+      apt-get update
+      NEED_APT_UPDATE=true
+    fi
+    case "$dependency" in
+      curl) apt-get install -y curl ;;
+      openssl) apt-get install -y openssl ;;
+      python3) apt-get install -y python3 ;;
+    esac
+  fi
+done
 
-SOURCE_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="/opt/unified-searxng"
 install -d -m 0755 "$INSTALL_DIR"
 install -m 0644 "$SOURCE_DIR/docker-compose.yml" "$INSTALL_DIR/docker-compose.yml"
@@ -71,7 +82,7 @@ cd "$INSTALL_DIR"
 docker compose pull
 docker compose up -d
 
-SEARCH_URL="http://\${TAILSCALE_IP}:8888/search?q=searxng&format=json"
+SEARCH_URL="http://${TAILSCALE_IP}:8888/search?q=searxng&format=json"
 TMP_RESPONSE="$(mktemp)"
 trap 'rm -f "$TMP_RESPONSE"' EXIT
 READY=false
@@ -95,6 +106,6 @@ echo "SearXNG is running and its JSON API responded successfully."
 echo "It is bound only to this VM's Tailscale address; no public port was opened."
 echo
 echo "Add this line to the PC's UNIFIED_MCP .env file:"
-echo "UNIFIED_MCP_SEARXNG_URL=http://\${TAILSCALE_IP}:8888"
+echo "UNIFIED_MCP_SEARXNG_URL=http://${TAILSCALE_IP}:8888"
 echo
 echo "Service location: $INSTALL_DIR"
