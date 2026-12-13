@@ -494,7 +494,9 @@ export function listMemoriesForModel(query, category, limit = 8) {
       memories = fallbackSearch(db, terms, category, limit, query);
     } else {
       const categorySql = category ? 'WHERE category = ?' : '';
-      const order = `ORDER BY CASE category WHEN 'general' THEN 0 WHEN 'project' THEN 1 ELSE 2 END, updated_at DESC`;
+      const order = `ORDER BY CASE WHEN scope = 'user-profile' THEN 0 ELSE 1 END,
+        CASE category WHEN 'general' THEN 0 WHEN 'project' THEN 1 ELSE 2 END,
+        updated_at DESC`;
       memories = category
         ? db.prepare(`SELECT id, category, scope, title, content, updated_at, source FROM memories ${categorySql} ${order} LIMIT ?`).all(category, limit)
         : db.prepare(`SELECT id, category, scope, title, content, updated_at, source FROM memories ${order} LIMIT ?`).all(limit);

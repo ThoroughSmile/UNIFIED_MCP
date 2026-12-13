@@ -368,6 +368,29 @@ test('automatic memories retain provenance and do not downgrade manually curated
   assert.equal(store.listMemories(fileName).find((item) => item.title === input.title).source, 'manual');
 });
 
+test('profile memories are surfaced first in a new-chat overview', () => {
+  const fileName = store.getActiveMemory().fileName;
+  store.saveMemory({
+    fileName, category: 'general', scope: 'user-profile',
+    title: 'Communication preferences', content: 'Prefers direct, actionable explanations.',
+  });
+  store.saveMemory({
+    fileName, category: 'general', scope: 'user-profile',
+    title: 'Stable context', content: 'Works on a long-running local AI workspace project.',
+  });
+  for (let index = 0; index < 5; index += 1) {
+    store.saveMemory({
+      fileName, category: 'general', scope: 'Recent notes',
+      title: `Recent general note ${index}`, content: 'Recent conversation detail.',
+    });
+  }
+  const overview = store.listMemoriesForModel('', undefined, 2).memories;
+  assert.deepEqual(overview.map((memory) => memory.title), [
+    'Communication preferences',
+    'Stable context',
+  ]);
+});
+
 test('the existing remember tool supports automatic capture without adding another tool', async () => {
   const { registerMemoryTools } = await import('../memory.mjs');
   const tools = new Map();
