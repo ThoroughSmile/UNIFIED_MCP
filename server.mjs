@@ -24,5 +24,5 @@ await registerWorkspaceTools(server, {
 });
 
 process.stderr.write('Unified Local AI MCP ready. Tools: read, search, edit, recall, remember, web_search.\n');
-process.stderr.write(\`Runtime data: \${DATA_DIR}\n\`);
+process.stderr.write('Runtime data: ' + DATA_DIR + '\n');
 void serveStdio(() => server);
