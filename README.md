@@ -127,15 +127,17 @@ The `.gitignore` excludes runtime data, SQLite databases, dependencies, logs, te
 
 ## Discord internet-search MCP endpoint
 
-The existing local stdio MCP server remains unchanged for desktop clients. A small, separately authenticated Streamable HTTP bridge makes one approved tool available to the Discord bot over Tailscale:
+The local stdio server remains unchanged for desktop clients. The Discord bot connects to a small Streamable HTTP endpoint on the Windows PC over the existing Tailscale network.
 
-- Tool: `web_search` — general public-web search returning ranked titles, source URLs, and text snippets.
-- Start the bridge with `npm run mcp:http` (or double-click `tools/Start-Discord-MCP.cmd` on Windows).
-- It binds only to the configured Tailscale IPv4 address, requires a bearer token of at least 32 characters, accepts JSON POSTs only, and caps request bodies at 1 MB.
-- Default endpoint: `http://100.117.10.43:8766/mcp` (override with `UNIFIED_MCP_HTTP_HOST` and `UNIFIED_MCP_HTTP_PORT`).
-- Set `TAVILY_API_KEY` in the Windows host's private `.env.discord`. The same MCP bearer token goes in the Discord bot's private `.env` as `MCP_SERVER_TOKEN`.
+- One tool is exposed: web_search.
+- Search uses DuckDuckGo's public HTML search page. No API key or search account is required.
+- Start it with npm run mcp:http or double-click tools/Start-Discord-MCP.cmd.
+- The bridge binds to the PC's Tailscale IPv4 address and accepts requests only from Tailscale IPv4 clients. It does not use a separate bearer token.
+- Endpoint: http://100.117.10.43:8766/mcp.
 
-The remote bridge exposes only `web_search`; it does not expose Workspace file operations or the globally selected Memory profile to shared Discord users. The original local stdio server continues to provide its existing Workspace and Memory tools, with `web_search` also available locally when the Tavily key is configured. Keep the Tavily key and MCP bearer token out of source control. The bridge is intended to be reachable only through the Tailscale tailnet.
+The remote bridge exposes only web_search; it does not expose Workspace file operations or the globally selected Memory profile to shared Discord users. The original local stdio server retains its existing Workspace and Memory tools and also registers web_search.
+
+DuckDuckGo's public HTML interface is unofficial and may throttle or challenge automated requests. The search tool reports that clearly rather than inventing results.
 
 ## Tests
 

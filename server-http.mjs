@@ -1,37 +1,12 @@
 import { createServer } from 'node:http';
-import { timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import { registerWebTools } from './web-tools.mjs';
 
-async function loadDiscordConfig() {
-  const configPath = path.resolve(process.env.UNIFIED_MCP_HTTP_ENV || '.env.discord');
-  let content;
-  try {
-    content = await readFile(configPath, 'utf8');
-  } catch (error) {
-    if (error.code === 'ENOENT') return;
-    throw error;
-  }
-  for (const line of content.split(/\r?\n/)) {
-    const match = line.match(/^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$/);
-    if (!match || match[1].startsWith('#')) continue;
-    const [, name, rawValue] = match;
-    if (process.env[name] !== undefined) continue;
-    const value = rawValue.replace(/^(['"])(.*)\1$/, '$2');
-    process.env[name] = value;
-  }
-}
-
-await loadDiscordConfig();
-
 const HOST = process.env.UNIFIED_MCP_HTTP_HOST || '100.117.10.43';
 const PORT = Number(process.env.UNIFIED_MCP_HTTP_PORT || 8766);
-const TOKEN = String(process.env.UNIFIED_MCP_HTTP_TOKEN || '');
 const MAX_BODY_BYTES = 1024 * 1024;
-const EXPECTED_HOST = `${HOST}:${PORT}`;
+const EXPECTED_HOST = HOST + ':' + PORT;
 
 function isTailscaleIPv4(value) {
   if (isIP(value) !== 4) return false;
@@ -44,17 +19,6 @@ if (!isTailscaleIPv4(HOST)) {
 }
 if (!Number.isInteger(PORT) || PORT < 1024 || PORT > 65535) {
   throw new Error('UNIFIED_MCP_HTTP_PORT must be between 1024 and 65535.');
-}
-if (TOKEN.length < 32) {
-  throw new Error('UNIFIED_MCP_HTTP_TOKEN must contain at least 32 characters.');
-}
-
-function validBearer(value) {
-  const prefix = 'Bearer ';
-  if (typeof value !== 'string' || !value.startsWith(prefix)) return false;
-  const supplied = Buffer.from(value.slice(prefix.length));
-  const expected = Buffer.from(TOKEN);
-  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
 }
 
 function readBody(request) {
@@ -96,14 +60,16 @@ const httpServer = createServer(async (request, response) => {
     response.end('Invalid host');
     return;
   }
+
+  const remoteAddress = String(request.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  if (!isTailscaleIPv4(remoteAddress)) {
+    response.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+    response.end('Tailscale connections only');
+    return;
+  }
   if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
     response.writeHead(415, { 'content-type': 'text/plain; charset=utf-8' });
     response.end('JSON requests only');
-    return;
-  }
-  if (!validBearer(request.headers.authorization)) {
-    response.writeHead(401, { 'content-type': 'text/plain; charset=utf-8', 'www-authenticate': 'Bearer' });
-    response.end('Unauthorized');
     return;
   }
 
@@ -114,7 +80,7 @@ const httpServer = createServer(async (request, response) => {
       if (typeof value === 'string') headers.set(name, value);
       else if (Array.isArray(value)) headers.set(name, value.join(', '));
     }
-    const webRequest = new Request(`http://${EXPECTED_HOST}${request.url}`, {
+    const webRequest = new Request('http://' + EXPECTED_HOST + request.url, {
       method: 'POST',
       headers,
       body,
@@ -127,13 +93,13 @@ const httpServer = createServer(async (request, response) => {
     const status = error.message.includes('1 MB limit') ? 413 : 500;
     response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
     response.end(JSON.stringify({ error: 'MCP request failed.' }));
-    process.stderr.write(`MCP HTTP request failed: ${error.message}\n`);
+    process.stderr.write('MCP HTTP request failed: ' + error.message + '\n');
   }
 });
 
 httpServer.maxConnections = 4;
 httpServer.listen(PORT, HOST, () => {
-  process.stdout.write(`Unified MCP web-search endpoint listening at http://${HOST}:${PORT}/mcp\n`);
+  process.stdout.write('Unified MCP web-search endpoint listening at http://' + HOST + ':' + PORT + '/mcp\n');
 });
 
 async function shutdown() {
