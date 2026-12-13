@@ -365,7 +365,7 @@ export async function registerWorkspaceTools(server, options = {}) {
       const result = await readFileRange(target, first, requestedLast, readLimits);
       if (!result.selected.length) {
         if (result.lineTooLong) {
-          return textResult(`${displayPath}\nLine ${result.blockedLine ?? first} exceeds the current ${currentSettings.maxReadChars.toLocaleString()}-character read limit. Increase the character limit or request a later line. No partial line was returned.`);
+          return textResult(`${displayPath}\nLine ${result.blockedLine ?? first} exceeds the current ${readLimits.maxReadChars.toLocaleString()}-character read limit. Increase the character limit or request a later line. No partial line was returned.`);
         }
         return textResult(`${displayPath}\nNo lines returned. The file contains ${result.totalLines} lines; requested start_line ${first} is past its end.`);
       }
