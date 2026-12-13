@@ -388,7 +388,7 @@ test('the existing remember tool supports automatic capture without adding anoth
   const result = await tools.get('remember').handler(input);
   const fileName = store.getActiveMemory().fileName;
   assert.equal(store.listMemories(fileName).find((item) => item.title === input.title).source, 'automatic');
-  assert.match(textOf(result), /Automatically saved memory/);
+  assert.match(result.content.map((item) => item.text || '').join('\n'), /Automatically saved memory/);
 });
 
 test('memory copy preserves entries and skips duplicates', () => {
