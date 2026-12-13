@@ -11,7 +11,7 @@ const DATA_DIR = path.resolve(process.env.UNIFIED_MCP_DATA_DIR || path.join(PROJ
 
 await initializeMemoryHome();
 
-const server = new McpServer({ name: 'unified-local-ai', version: '1.1.0' });
+const server = new McpServer({ name: 'unified-local-ai', version: '1.0.0' });
 registerMemoryTools(server);
 await registerWorkspaceTools(server, {
   dataDir: DATA_DIR,
