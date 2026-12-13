@@ -3,7 +3,6 @@ import { isIP } from 'node:net';
 
 const MAX_RESULTS = 8;
 const MAX_OUTPUT_CHARS = 10_000;
-const DEFAULT_SEARXNG_URL = 'http://127.0.0.1:8888';
 
 function textResult(text) {
   return { content: [{ type: 'text', text }] };
@@ -90,9 +89,11 @@ export function registerWebTools(server, options = {}) {
     }),
   }, async ({ query, count }) => {
     try {
-      const baseUrl = normalizeSearchBaseUrl(
-        options.searchBaseUrl || process.env.UNIFIED_MCP_SEARXNG_URL || DEFAULT_SEARXNG_URL
-      );
+      const configuredBaseUrl = options.searchBaseUrl || process.env.UNIFIED_MCP_SEARXNG_URL;
+      if (!configuredBaseUrl) {
+        return errorResult('UNIFIED_MCP_SEARXNG_URL is not set. Configure the private SearXNG endpoint.');
+      }
+      const baseUrl = normalizeSearchBaseUrl(configuredBaseUrl);
       const endpoint = new URL('/search', baseUrl);
       endpoint.searchParams.set('q', query);
       endpoint.searchParams.set('format', 'json');
