@@ -15,8 +15,8 @@ function errorResult(message) {
 
 function cleanText(value, maxLength) {
   return String(value || '')
-    .replace(/[\\u0000-\\u001f\\u007f]/g, ' ')
-    .replace(/\\s+/g, ' ')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLength);
 }
@@ -49,7 +49,7 @@ export function registerWebTools(server, options = {}) {
         method: 'POST',
         signal: AbortSignal.timeout(12_000),
         headers: {
-          'Authorization': `Bearer ${apiKey}`,
+          'Authorization': 'Bearer ' + apiKey,
           'Content-Type': 'application/json',
           'Accept': 'application/json',
         },
@@ -64,26 +64,32 @@ export function registerWebTools(server, options = {}) {
       });
 
       if (!response.ok) {
-        return errorResult(`Web search provider returned HTTP ${response.status}.`);
+        return errorResult('Web search provider returned HTTP ' + response.status + '.');
       }
 
       const payload = await response.json();
-      const results = Array.isArray(payload?.results) ? payload.results.slice(0, count) : [];
-      if (!results.length) return textResult(`No web results found for: ${query}`);
+      const results = Array.isArray(payload && payload.results) ? payload.results.slice(0, count) : [];
+      if (!results.length) return textResult('No web results found for: ' + query);
 
       const lines = [];
       for (const item of results) {
-        const title = cleanText(item?.title || 'Untitled result', 240);
-        const url = safeHttpUrl(item?.url);
-        const snippet = cleanText(item?.content, MAX_SNIPPET_CHARS);
+        const title = cleanText(item && item.title || 'Untitled result', 240);
+        const url = safeHttpUrl(item && item.url);
+        const snippet = cleanText(item && item.content, MAX_SNIPPET_CHARS);
         if (!url) continue;
-        lines.push(`${lines.length + 1}. ${title}\\n   ${url}${snippet ? `\\n   ${snippet}` : ''}`);
+        lines.push(
+          (lines.length + 1) + '. ' + title + '\n   ' + url + (snippet ? '\n   ' + snippet : '')
+        );
       }
 
-      if (!lines.length) return textResult(`The search provider returned no usable links for: ${query}`);
-      return textResult(`Web search results for "${query}":\\n\\n${lines.join('\\n\\n')}`.slice(0, MAX_OUTPUT_CHARS));
+      if (!lines.length) {
+        return textResult('The search provider returned no usable links for: ' + query);
+      }
+      return textResult(
+        ('Web search results for "' + query + '":\n\n' + lines.join('\n\n')).slice(0, MAX_OUTPUT_CHARS)
+      );
     } catch (error) {
-      const message = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+      const message = error && (error.name === 'TimeoutError' || error.name === 'AbortError')
         ? 'Web search timed out.'
         : 'Web search could not reach its provider.';
       return errorResult(message);
