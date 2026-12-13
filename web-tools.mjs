@@ -20,9 +20,7 @@ async function fetchJson(fetchImpl, url, options = {}) {
       ...(options.headers || {}),
     },
   });
-  if (!response.ok) {
-    throw new Error(`Search provider returned HTTP ${response.status}.`);
-  }
+  if (!response.ok) throw new Error(`Search provider returned HTTP ${response.status}.`);
   return response.json();
 }
 
@@ -31,30 +29,25 @@ export function registerWebTools(server, options = {}) {
   const braveApiKey = String(options.braveApiKey ?? process.env.BRAVE_SEARCH_API_KEY ?? '').trim();
 
   server.registerTool('wikipedia_random_article', {
-    description: 'Retrieve a random English Wikipedia article and its URL. Use this when the user asks for a random Wikipedia link or random article. Does not require an API key.',
+    description: 'Retrieve a random English Wikipedia article and its URL. Use this when the user asks for a random Wikipedia link or random article. No API key required.',
     inputSchema: z.object({}),
   }, async () => {
     try {
       const url = new URL(WIKIPEDIA_API);
       url.search = new URLSearchParams({
-        action: 'query',
-        list: 'random',
-        rnnamespace: '0',
-        rnlimit: '1',
-        format: 'json',
+        action: 'query', list: 'random', rnnamespace: '0', rnlimit: '1', format: 'json',
       }).toString();
       const payload = await fetchJson(fetchImpl, url);
       const article = payload?.query?.random?.[0];
       if (!article?.title || !article?.id) return errorResult('Wikipedia did not return a random article.');
-      const articleUrl = `https://en.wikipedia.org/?curid=${encodeURIComponent(article.id)}`;
-      return textResult(`Random Wikipedia article: ${article.title}\n${articleUrl}`);
+      return textResult(`Random Wikipedia article: ${article.title}\nhttps://en.wikipedia.org/?curid=${encodeURIComponent(article.id)}`);
     } catch (error) {
       return errorResult(`Wikipedia random-article lookup failed: ${error.message}`);
     }
   });
 
   server.registerTool('wikipedia_search', {
-    description: 'Search English Wikipedia for articles matching a topic. Use for Wikipedia-specific questions and to find relevant Wikipedia pages. Does not require an API key.',
+    description: 'Search English Wikipedia for articles matching a topic. Use for Wikipedia-specific questions and to find relevant Wikipedia pages. No API key required.',
     inputSchema: z.object({
       query: z.string().trim().min(1).max(300),
       count: z.number().int().min(1).max(8).default(5),
@@ -63,19 +56,20 @@ export function registerWebTools(server, options = {}) {
     try {
       const url = new URL(WIKIPEDIA_API);
       url.search = new URLSearchParams({
-        action: 'query',
-        list: 'search',
-        srsearch: query,
-        srlimit: String(count),
-        srnamespace: '0',
-        format: 'json',
+        action: 'query', list: 'search', srsearch: query, srlimit: String(count),
+        srnamespace: '0', format: 'json',
       }).toString();
       const payload = await fetchJson(fetchImpl, url);
       const results = payload?.query?.search;
       if (!Array.isArray(results) || !results.length) return textResult(`No English Wikipedia articles matched: ${query}`);
       const lines = results.map((item, index) => {
         const title = String(item.title || 'Untitled').replace(/\s+/g, ' ').trim();
-        const snippet = String(item.snippet || '').replace(/<[^>]*>/g, '').replace(/&quot;/g, '"').replace(/&#039;/g, "'").replace(/&amp;/g, '&').trim();
+        const snippet = String(item.snippet || '')
+          .replace(/<[^>]*>/g, '')
+          .replace(/&quot;/g, '"')
+          .replace(/&#039;/g, "'")
+          .replace(/&amp;/g, '&')
+          .trim();
         const pageUrl = `https://en.wikipedia.org/?curid=${encodeURIComponent(item.pageid)}`;
         return `${index + 1}. ${title}\n   ${pageUrl}${snippet ? `\n   ${snippet}` : ''}`;
       });
@@ -85,13 +79,14 @@ export function registerWebTools(server, options = {}) {
     }
   });
 
+  // General internet search is only advertised when the provider key is present.
   if (braveApiKey) {
     server.registerTool('web_search', {
-      description: 'Search the wider public web for current pages, facts, documentation, news, or sources. Returns ranked titles, URLs, and snippets. This tool is available only when BRAVE_SEARCH_API_KEY is configured on the MCP host. For Wikipedia-only searches use wikipedia_search instead.',
+      description: 'Search the wider public web for current pages, facts, documentation, news, or sources. Returns ranked titles, URLs, and snippets. For Wikipedia-only searches use wikipedia_search instead.',
       inputSchema: z.object({
-      query: z.string().trim().min(1).max(300),
-      count: z.number().int().min(1).max(8).default(5),
-      freshness: z.enum(['pd', 'pw', 'pm', 'py']).optional(),
+        query: z.string().trim().min(1).max(300),
+        count: z.number().int().min(1).max(8).default(5),
+        freshness: z.enum(['pd', 'pw', 'pm', 'py']).optional(),
       }),
     }, async ({ query, count, freshness }) => {
       try {
@@ -100,8 +95,8 @@ export function registerWebTools(server, options = {}) {
         url.searchParams.set('count', String(count));
         if (freshness) url.searchParams.set('freshness', freshness);
         const payload = await fetchJson(fetchImpl, url, {
-        headers: { 'X-Subscription-Token': braveApiKey, Accept: 'application/json' },
-      });
+          headers: { 'X-Subscription-Token': braveApiKey, Accept: 'application/json' },
+        });
         const results = payload?.web?.results;
         if (!Array.isArray(results) || !results.length) return textResult(`No web results found for: ${query}`);
         const lines = results.slice(0, count).map((item, index) => {
@@ -109,7 +104,7 @@ export function registerWebTools(server, options = {}) {
           const snippet = String(item.description || '').replace(/\s+/g, ' ').trim();
           const pageUrl = String(item.url || '');
           return `${index + 1}. ${title}\n   ${pageUrl}${snippet ? `\n   ${snippet}` : ''}`;
-      });
+        });
         return textResult(`Web search results for "${query}":\n\n${lines.join('\n\n')}`);
       } catch (error) {
         return errorResult(`Web search failed: ${error.message}`);
