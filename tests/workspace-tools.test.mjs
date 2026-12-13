@@ -73,6 +73,82 @@ test('search matches all query terms on one line regardless of their order', asy
   }
 });
 
+test('plain reads stay compact even when saved settings contain legacy large limits', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'unified-compact-read-'));
+  const file = path.join(root, 'bot.py.txt');
+  const lines = Array.from({ length: 300 }, (_, index) => 'line-' + (index + 1) + ': ' + 'x'.repeat(100));
+  await writeFile(file, lines.join('\n'));
+  const harness = await createHarness(root);
+  try {
+    const settingsPath = path.join(harness.dataDir, 'workspace-settings.json');
+    await writeFile(settingsPath, JSON.stringify({
+      schemaVersion: 2,
+      accessMode: 'restricted',
+      allowedRoot: root,
+      workspaceRoot: root,
+      permissionMode: 'safe',
+      maxReadLines: 500,
+      maxReadChars: 32000,
+    }));
+    const result = await harness.tools.get('read').handler({ path: file });
+    const text = textOf(result);
+    assert.match(text, /Lines 1-\d+ of 300/);
+    assert.match(text, /compact default read/);
+    assert.doesNotMatch(text, /line-300:/);
+    assert.ok(text.length <= 8_300);
+  } finally {
+    await harness.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('read query returns focused excerpts around matches instead of the whole file', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'unified-focused-read-'));
+  const file = path.join(root, 'bot.py.txt');
+  const lines = Array.from({ length: 500 }, (_, index) => 'line-' + (index + 1) + ': unrelated placeholder text');
+  lines[247] = 'def calculate_rebirth_cost(player):';
+  lines[248] = '    base_cost = 100';
+  lines[249] = '    return base_cost * player.multiplier';
+  await writeFile(file, lines.join('\n'));
+  const harness = await createHarness(root);
+  try {
+    const result = await harness.tools.get('read').handler({
+      path: file,
+      query: 'calculate_rebirth_cost',
+      context_lines: 2,
+    });
+    const text = textOf(result);
+    assert.match(text, /Focused results for "calculate_rebirth_cost"/);
+    assert.match(text, /249:     base_cost = 100/);
+    assert.match(text, /Matched line 248/);
+    assert.doesNotMatch(text, /line-1: unrelated/);
+    assert.doesNotMatch(text, /line-500: unrelated/);
+    assert.ok(text.length < 2_000);
+  } finally {
+    await harness.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('read query rejects combining a search with explicit line ranges', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'unified-focused-read-validation-'));
+  const file = path.join(root, 'sample.txt');
+  await writeFile(file, 'one\ntarget section\nthree\n');
+  const harness = await createHarness(root);
+  try {
+    const result = await harness.tools.get('read').handler({
+      path: file,
+      query: 'target',
+      start_line: 1,
+      end_line: 2,
+    });
+    assert.match(textOf(result), /Use either query-focused reading or an explicit/);
+  } finally {
+    await harness.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('unrestricted relative paths use workspaceRoot changes without restarting the tool server', async () => {
   const rootA = await mkdtemp(path.join(os.tmpdir(), 'unified-root-a-'));
   const rootB = await mkdtemp(path.join(os.tmpdir(), 'unified-root-b-'));
