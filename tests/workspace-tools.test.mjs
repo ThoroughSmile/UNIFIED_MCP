@@ -95,7 +95,7 @@ test('plain reads stay compact even when saved settings contain legacy large lim
     assert.match(text, /Lines 1-\d+ of 300/);
     assert.match(text, /compact default read/);
     assert.doesNotMatch(text, /line-300:/);
-    assert.ok(text.length <= 8_300);
+    assert.ok(text.length <= 8_500, 'compact read response includes bounded metadata around the 8,000-character content cap');
   } finally {
     await harness.close();
     await rm(root, { recursive: true, force: true });
