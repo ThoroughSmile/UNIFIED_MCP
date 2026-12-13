@@ -1,4 +1,4 @@
-# Unified Local AI MCP
+# UNIFIED PROJECT — MCP v1.0.0
 
 One local MCP server combining Workspace file access and persistent Memory. It exposes the same five model-facing tools:
 
