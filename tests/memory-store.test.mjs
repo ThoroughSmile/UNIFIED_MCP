@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdtemp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -27,6 +27,54 @@ test('migrates legacy profile files and preserves the active slot', async () => 
   store.setActiveMemoryFile('Save File 1.sqlite');
 });
 
+
+test('preserves committed SQLite WAL data when migrating a legacy profile name', async () => {
+  const currentPath = store.resolveMemoryFile('Save File 1.sqlite');
+  const legacyPath = path.join(store.MEMORY_FILES_DIR, 'Personal.sqlite');
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    await rm(currentPath + suffix, { force: true });
+    await rm(legacyPath + suffix, { force: true });
+  }
+
+  const snapshotDirectory = await mkdtemp(path.join(os.tmpdir(), 'unified-memory-wal-snapshot-'));
+  const snapshotDatabase = path.join(snapshotDirectory, 'snapshot.sqlite');
+  const snapshotWal = snapshotDatabase + '-wal';
+  let db;
+  try {
+    db = store.openMemoryDatabase(legacyPath);
+    db.exec('PRAGMA wal_autocheckpoint=0;');
+    const timestamp = new Date().toISOString();
+    db.prepare(`INSERT INTO memories (category, scope, title, content, created_at, updated_at, source)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+      'general', '', 'WAL migration preservation', 'Committed data held in the write-ahead log.',
+      timestamp, timestamp, 'manual',
+    );
+
+    assert.ok((await stat(legacyPath + '-wal')).size > 0, 'the fixture must contain a non-empty WAL file');
+    await copyFile(legacyPath, snapshotDatabase);
+    await copyFile(legacyPath + '-wal', snapshotWal);
+  } finally {
+    db?.close();
+  }
+
+  try {
+    // Restore the pre-checkpoint database plus its valid WAL, simulating a
+    // process exit where the latest committed pages were not checkpointed.
+    await copyFile(snapshotDatabase, legacyPath);
+    await copyFile(snapshotWal, legacyPath + '-wal');
+    await rm(legacyPath + '-shm', { force: true });
+
+    store.initializeMemoryHome();
+    const migrated = store.listMemories('Save File 1.sqlite');
+    assert.ok(
+      migrated.some((memory) => memory.title === 'WAL migration preservation'),
+      'committed memory must remain readable after the legacy profile is renamed',
+    );
+    assert.equal(await stat(store.resolveMemoryFile('Save File 1.sqlite')).then((info) => info.isFile()), true);
+  } finally {
+    await rm(snapshotDirectory, { recursive: true, force: true });
+  }
+});
 
 test('memory storage directories and files use private POSIX permissions', async (t) => {
   if (process.platform === 'win32') {
