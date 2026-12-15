@@ -29,9 +29,70 @@ function migrateLegacyMemoryFiles() {
   for (const [legacyName, currentName] of LEGACY_MEMORY_FILES) {
     const legacyPath = path.join(MEMORY_FILES_DIR, legacyName);
     const currentPath = path.join(MEMORY_FILES_DIR, currentName);
-    if (existsSync(legacyPath) && !existsSync(currentPath)) {
-      renameSync(legacyPath, currentPath);
+    const markerPath = legacyPath + ".migration";
+    const legacyExists = existsSync(legacyPath);
+    const currentExists = existsSync(currentPath);
+    const markerExists = existsSync(markerPath);
+
+    if (!legacyExists) {
+      if (markerExists) {
+        const markerInfo = lstatSync(markerPath);
+        if (markerInfo.isSymbolicLink() || !markerInfo.isFile()
+          || readFileSync(markerPath, "utf8") !== currentName || !currentExists) {
+          throw new Error(`Cannot safely recover the legacy memory migration for "${legacyName}".`);
+        }
+        // The main database was already moved; only marker cleanup remained.
+        rmSync(markerPath);
+      }
+      continue;
     }
+
+    // An existing current database is never replaced. A marker plus both
+    // databases indicates a conflict, not a completed migration.
+    if (currentExists) {
+      if (markerExists) {
+        throw new Error(`Cannot recover migration for "${legacyName}" because "${currentName}" already exists.`);
+      }
+      continue;
+    }
+
+    if (markerExists) {
+      const markerInfo = lstatSync(markerPath);
+      if (markerInfo.isSymbolicLink() || !markerInfo.isFile()
+        || readFileSync(markerPath, "utf8") !== currentName) {
+        throw new Error(`Cannot safely recover the legacy memory migration for "${legacyName}".`);
+      }
+    } else {
+      // Refuse orphan destination sidecars before recording our intent. Once
+      // the marker exists, missing source sidecars with matching destinations
+      // are known to have been moved by an earlier interrupted attempt.
+      for (const suffix of ["-wal", "-shm", "-journal"]) {
+        if (existsSync(currentPath + suffix)) {
+          throw new Error(
+            `Cannot migrate legacy memory file "${legacyName}" because "${path.basename(currentPath + suffix)}" already exists.`,
+          );
+        }
+      }
+      writeFileSync(markerPath, currentName, { encoding: "utf8", flag: "wx", mode: 0o600 });
+    }
+
+    // Move SQLite sidecars before the main database. In WAL mode, committed
+    // transactions may still live in the -wal file and are not in the DB file.
+    // The marker makes this operation resumable if startup is interrupted.
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      const legacySidecar = legacyPath + suffix;
+      const currentSidecar = currentPath + suffix;
+      const hasLegacySidecar = existsSync(legacySidecar);
+      const hasCurrentSidecar = existsSync(currentSidecar);
+      if (hasLegacySidecar && hasCurrentSidecar) {
+        throw new Error(
+          `Cannot migrate legacy memory file "${legacyName}" because "${path.basename(currentSidecar)}" already exists.`,
+        );
+      }
+      if (hasLegacySidecar) renameSync(legacySidecar, currentSidecar);
+    }
+    renameSync(legacyPath, currentPath);
+    rmSync(markerPath);
   }
 }
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdtemp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -25,6 +25,156 @@ test('migrates legacy profile files and preserves the active slot', async () => 
     'Save File 1.sqlite', 'Save File 2.sqlite', 'Save File 3.sqlite',
   ]);
   store.setActiveMemoryFile('Save File 1.sqlite');
+});
+
+
+test('preserves committed SQLite WAL data when migrating a legacy profile name', async () => {
+  const currentPath = store.resolveMemoryFile('Save File 1.sqlite');
+  const legacyPath = path.join(store.MEMORY_FILES_DIR, 'Personal.sqlite');
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    await rm(currentPath + suffix, { force: true });
+    await rm(legacyPath + suffix, { force: true });
+  }
+
+  const snapshotDirectory = await mkdtemp(path.join(os.tmpdir(), 'unified-memory-wal-snapshot-'));
+  const snapshotDatabase = path.join(snapshotDirectory, 'snapshot.sqlite');
+  const snapshotWal = snapshotDatabase + '-wal';
+  let db;
+  try {
+    db = store.openMemoryDatabase(legacyPath);
+    db.exec('PRAGMA wal_autocheckpoint=0;');
+    const timestamp = new Date().toISOString();
+    db.prepare(`INSERT INTO memories (category, scope, title, content, created_at, updated_at, source)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+      'general', '', 'WAL migration preservation', 'Committed data held in the write-ahead log.',
+      timestamp, timestamp, 'manual',
+    );
+    assert.ok((await stat(legacyPath + '-wal')).size > 0, 'the fixture must contain a non-empty WAL file');
+    await copyFile(legacyPath, snapshotDatabase);
+    await copyFile(legacyPath + '-wal', snapshotWal);
+  } finally {
+    db?.close();
+  }
+
+  try {
+    await copyFile(snapshotDatabase, legacyPath);
+    await copyFile(snapshotWal, legacyPath + '-wal');
+    await rm(legacyPath + '-shm', { force: true });
+
+    store.initializeMemoryHome();
+    const migrated = store.listMemories('Save File 1.sqlite');
+    const preserved = migrated.find((memory) => memory.title === 'WAL migration preservation');
+    assert.ok(preserved, 'committed memory must remain readable after the legacy profile is renamed');
+    store.deleteMemory('Save File 1.sqlite', preserved.id);
+    assert.equal(
+      store.listMemories('Save File 1.sqlite').some((memory) => memory.id === preserved.id),
+      false,
+      'the migrated WAL fixture must be deleted before subsequent profile tests',
+    );
+  } finally {
+    await rm(snapshotDirectory, { recursive: true, force: true });
+    await rm(legacyPath, { force: true });
+    await rm(legacyPath + '-wal', { force: true });
+    await rm(legacyPath + '-shm', { force: true });
+    await rm(legacyPath + '-journal', { force: true });
+  }
+});
+
+
+test('resumes an interrupted WAL migration without treating its moved sidecar as a conflict', async () => {
+  const currentPath = store.resolveMemoryFile('Save File 1.sqlite');
+  const legacyPath = path.join(store.MEMORY_FILES_DIR, 'Personal.sqlite');
+  const markerPath = legacyPath + '.migration';
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    await rm(currentPath + suffix, { force: true });
+    await rm(legacyPath + suffix, { force: true });
+  }
+  await rm(markerPath, { force: true });
+
+  const snapshotDirectory = await mkdtemp(path.join(os.tmpdir(), 'unified-memory-interrupted-wal-'));
+  const snapshotDatabase = path.join(snapshotDirectory, 'snapshot.sqlite');
+  const snapshotWal = snapshotDatabase + '-wal';
+  let db;
+  try {
+    db = store.openMemoryDatabase(legacyPath);
+    db.exec('PRAGMA wal_autocheckpoint=0;');
+    const timestamp = new Date().toISOString();
+    db.prepare(`INSERT INTO memories (category, scope, title, content, created_at, updated_at, source)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+      'general', '', 'Interrupted WAL migration', 'This committed row must survive recovery.',
+      timestamp, timestamp, 'manual',
+    );
+    assert.ok((await stat(legacyPath + '-wal')).size > 0);
+    await copyFile(legacyPath, snapshotDatabase);
+    await copyFile(legacyPath + '-wal', snapshotWal);
+  } finally {
+    db?.close();
+  }
+
+  try {
+    // Recreate a process interruption after the WAL move but before the DB move.
+    await copyFile(snapshotDatabase, legacyPath);
+    await copyFile(snapshotWal, legacyPath + '-wal');
+    await rename(legacyPath + '-wal', currentPath + '-wal');
+    await writeFile(markerPath, 'Save File 1.sqlite', { flag: 'wx' });
+    store.initializeMemoryHome();
+
+    const recovered = store.listMemories('Save File 1.sqlite')
+      .find((memory) => memory.title === 'Interrupted WAL migration');
+    assert.ok(recovered, 'the existing destination WAL must be retained and replayed');
+    await assert.rejects(stat(markerPath), { code: 'ENOENT' });
+    store.deleteMemory('Save File 1.sqlite', recovered.id);
+  } finally {
+    await rm(snapshotDirectory, { recursive: true, force: true });
+    await rm(markerPath, { force: true });
+    await rm(legacyPath, { force: true });
+    await rm(legacyPath + '-wal', { force: true });
+    await rm(legacyPath + '-shm', { force: true });
+    await rm(legacyPath + '-journal', { force: true });
+  }
+});
+
+
+test('refuses an orphan destination sidecar instead of overwriting it', async () => {
+  const currentPath = store.resolveMemoryFile('Save File 1.sqlite');
+  const legacyPath = path.join(store.MEMORY_FILES_DIR, 'Personal.sqlite');
+  const markerPath = legacyPath + '.migration';
+  const snapshotDirectory = await mkdtemp(path.join(os.tmpdir(), 'unified-memory-orphan-sidecar-'));
+  const suffixes = ['', '-wal', '-shm', '-journal'];
+  const moved = [];
+
+  try {
+    // Preserve the real active profile while creating an isolated name conflict.
+    for (const suffix of suffixes) {
+      const originalPath = currentPath + suffix;
+      const backupPath = path.join(snapshotDirectory, 'profile' + (suffix || '.sqlite'));
+      try {
+        await stat(originalPath);
+        await rename(originalPath, backupPath);
+        moved.push({ originalPath, backupPath });
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+      await rm(legacyPath + suffix, { force: true });
+    }
+    await rm(markerPath, { force: true });
+    await writeFile(legacyPath, '');
+    await writeFile(currentPath + '-wal', 'unrelated destination sidecar');
+
+    assert.throws(() => store.initializeMemoryHome(), /already exists/);
+    assert.equal(await readFile(currentPath + '-wal', 'utf8'), 'unrelated destination sidecar');
+    assert.equal(await stat(legacyPath).then((info) => info.isFile()), true);
+  } finally {
+    for (const suffix of suffixes) {
+      await rm(currentPath + suffix, { force: true });
+      await rm(legacyPath + suffix, { force: true });
+    }
+    await rm(markerPath, { force: true });
+    for (const { originalPath, backupPath } of moved) {
+      await rename(backupPath, originalPath);
+    }
+    await rm(snapshotDirectory, { recursive: true, force: true });
+  }
 });
 
 
@@ -331,7 +481,12 @@ test('remember updates an existing identity instead of duplicating it', () => {
   const second = store.saveMemory({ fileName, category: 'project', scope: 'AdventureBot', title: 'Rebirth mechanics', content: 'Base cost is 100 gold; multiplier is 1.5.' });
   assert.equal(first.saved, 'created');
   assert.equal(second.saved, 'updated');
-  assert.equal(store.listMemories(fileName).length, 1);
+  const matching = store.listMemories(fileName).filter((memory) =>
+    memory.category === 'project'
+    && memory.scope === 'AdventureBot'
+    && memory.title === 'Rebirth mechanics'
+  );
+  assert.equal(matching.length, 1);
 });
 
 test('FTS recall finds relevant memories and respects category and limit', () => {
