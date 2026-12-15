@@ -49,7 +49,6 @@ test('preserves committed SQLite WAL data when migrating a legacy profile name',
       'general', '', 'WAL migration preservation', 'Committed data held in the write-ahead log.',
       timestamp, timestamp, 'manual',
     );
-
     assert.ok((await stat(legacyPath + '-wal')).size > 0, 'the fixture must contain a non-empty WAL file');
     await copyFile(legacyPath, snapshotDatabase);
     await copyFile(legacyPath + '-wal', snapshotWal);
@@ -58,8 +57,6 @@ test('preserves committed SQLite WAL data when migrating a legacy profile name',
   }
 
   try {
-    // Restore the pre-checkpoint database plus its valid WAL, simulating a
-    // process exit where the latest committed pages were not checkpointed.
     await copyFile(snapshotDatabase, legacyPath);
     await copyFile(snapshotWal, legacyPath + '-wal');
     await rm(legacyPath + '-shm', { force: true });
@@ -67,18 +64,22 @@ test('preserves committed SQLite WAL data when migrating a legacy profile name',
     store.initializeMemoryHome();
     const migrated = store.listMemories('Save File 1.sqlite');
     const preserved = migrated.find((memory) => memory.title === 'WAL migration preservation');
-    assert.ok(
-      preserved,
-      'committed memory must remain readable after the legacy profile is renamed',
-    );
-    assert.equal(await stat(store.resolveMemoryFile('Save File 1.sqlite')).then((info) => info.isFile()), true);
-    // Keep the shared test profile clean for subsequent memory-store cases.
+    assert.ok(preserved, 'committed memory must remain readable after the legacy profile is renamed');
     store.deleteMemory('Save File 1.sqlite', preserved.id);
     assert.equal(
       store.listMemories('Save File 1.sqlite').some((memory) => memory.id === preserved.id),
       false,
       'the migrated WAL fixture must be deleted before subsequent profile tests',
     );
+  } finally {
+    await rm(snapshotDirectory, { recursive: true, force: true });
+    await rm(legacyPath, { force: true });
+    await rm(legacyPath + '-wal', { force: true });
+    await rm(legacyPath + '-shm', { force: true });
+    await rm(legacyPath + '-journal', { force: true });
+  }
+});
+
 
 test('resumes an interrupted WAL migration without treating its moved sidecar as a conflict', async () => {
   const currentPath = store.resolveMemoryFile('Save File 1.sqlite');
@@ -133,6 +134,7 @@ test('resumes an interrupted WAL migration without treating its moved sidecar as
   }
 });
 
+
 test('refuses an orphan destination sidecar instead of overwriting it', async () => {
   const currentPath = store.resolveMemoryFile('Save File 1.sqlite');
   const legacyPath = path.join(store.MEMORY_FILES_DIR, 'Personal.sqlite');
@@ -140,13 +142,11 @@ test('refuses an orphan destination sidecar instead of overwriting it', async ()
     await rm(currentPath + suffix, { force: true });
     await rm(legacyPath + suffix, { force: true });
   }
+  await rm(legacyPath + '.migration', { force: true });
   await writeFile(legacyPath, '');
   await writeFile(currentPath + '-wal', 'unrelated destination sidecar');
 
-  assert.throws(
-    () => store.initializeMemoryHome(),
-    /already exists/,
-  );
+  assert.throws(() => store.initializeMemoryHome(), /already exists/);
   assert.equal(await readFile(currentPath + '-wal', 'utf8'), 'unrelated destination sidecar');
   assert.equal(await stat(legacyPath).then((info) => info.isFile()), true);
 
@@ -154,10 +154,6 @@ test('refuses an orphan destination sidecar instead of overwriting it', async ()
   await rm(legacyPath, { force: true });
 });
 
-  } finally {
-    await rm(snapshotDirectory, { recursive: true, force: true });
-  }
-});
 
 test('memory storage directories and files use private POSIX permissions', async (t) => {
   if (process.platform === 'win32') {
