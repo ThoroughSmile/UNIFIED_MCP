@@ -79,6 +79,61 @@ test('preserves committed SQLite WAL data when migrating a legacy profile name',
       false,
       'the migrated WAL fixture must be deleted before subsequent profile tests',
     );
+
+test('resumes an interrupted WAL migration without treating its moved sidecar as a conflict', async () => {
+  const currentPath = store.resolveMemoryFile('Save File 1.sqlite');
+  const legacyPath = path.join(store.MEMORY_FILES_DIR, 'Personal.sqlite');
+  const markerPath = legacyPath + '.migration';
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    await rm(currentPath + suffix, { force: true });
+    await rm(legacyPath + suffix, { force: true });
+  }
+  await rm(markerPath, { force: true });
+
+  const db = store.openMemoryDatabase(legacyPath);
+  db.exec('PRAGMA wal_autocheckpoint=0;');
+  const timestamp = new Date().toISOString();
+  db.prepare(`INSERT INTO memories (category, scope, title, content, created_at, updated_at, source)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+    'general', '', 'Interrupted WAL migration', 'This committed row must survive recovery.',
+    timestamp, timestamp, 'manual',
+  );
+  assert.ok((await stat(legacyPath + '-wal')).size > 0);
+  db.close();
+
+  // Simulate a crash after the WAL sidecar moved but before the main DB moved.
+  await rename(legacyPath + '-wal', currentPath + '-wal');
+  await writeFile(markerPath, 'Save File 1.sqlite', { flag: 'wx' });
+  store.initializeMemoryHome();
+
+  const recovered = store.listMemories('Save File 1.sqlite')
+    .find((memory) => memory.title === 'Interrupted WAL migration');
+  assert.ok(recovered, 'the existing destination WAL must be retained and replayed');
+  await assert.rejects(stat(markerPath), { code: 'ENOENT' });
+  store.deleteMemory('Save File 1.sqlite', recovered.id);
+});
+
+test('refuses an orphan destination sidecar instead of overwriting it', async () => {
+  const currentPath = store.resolveMemoryFile('Save File 1.sqlite');
+  const legacyPath = path.join(store.MEMORY_FILES_DIR, 'Personal.sqlite');
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    await rm(currentPath + suffix, { force: true });
+    await rm(legacyPath + suffix, { force: true });
+  }
+  await writeFile(legacyPath, '');
+  await writeFile(currentPath + '-wal', 'unrelated destination sidecar');
+
+  assert.throws(
+    () => store.initializeMemoryHome(),
+    /already exists/,
+  );
+  assert.equal(await readFile(currentPath + '-wal', 'utf8'), 'unrelated destination sidecar');
+  assert.equal(await stat(legacyPath).then((info) => info.isFile()), true);
+
+  await rm(currentPath + '-wal', { force: true });
+  await rm(legacyPath, { force: true });
+});
+
   } finally {
     await rm(snapshotDirectory, { recursive: true, force: true });
   }
