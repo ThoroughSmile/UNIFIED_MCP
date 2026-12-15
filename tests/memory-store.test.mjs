@@ -74,6 +74,11 @@ test('preserves committed SQLite WAL data when migrating a legacy profile name',
     assert.equal(await stat(store.resolveMemoryFile('Save File 1.sqlite')).then((info) => info.isFile()), true);
     // Keep the shared test profile clean for subsequent memory-store cases.
     store.deleteMemory('Save File 1.sqlite', preserved.id);
+    assert.equal(
+      store.listMemories('Save File 1.sqlite').some((memory) => memory.id === preserved.id),
+      false,
+      'the migrated WAL fixture must be deleted before subsequent profile tests',
+    );
   } finally {
     await rm(snapshotDirectory, { recursive: true, force: true });
   }
@@ -382,7 +387,12 @@ test('remember updates an existing identity instead of duplicating it', () => {
   const second = store.saveMemory({ fileName, category: 'project', scope: 'AdventureBot', title: 'Rebirth mechanics', content: 'Base cost is 100 gold; multiplier is 1.5.' });
   assert.equal(first.saved, 'created');
   assert.equal(second.saved, 'updated');
-  assert.equal(store.listMemories(fileName).length, 1);
+  const matching = store.listMemories(fileName).filter((memory) =>
+    memory.category === 'project'
+    && memory.scope === 'AdventureBot'
+    && memory.title === 'Rebirth mechanics'
+  );
+  assert.equal(matching.length, 1);
 });
 
 test('FTS recall finds relevant memories and respects category and limit', () => {
