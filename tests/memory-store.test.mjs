@@ -90,27 +90,47 @@ test('resumes an interrupted WAL migration without treating its moved sidecar as
   }
   await rm(markerPath, { force: true });
 
-  const db = store.openMemoryDatabase(legacyPath);
-  db.exec('PRAGMA wal_autocheckpoint=0;');
-  const timestamp = new Date().toISOString();
-  db.prepare(`INSERT INTO memories (category, scope, title, content, created_at, updated_at, source)
-    VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
-    'general', '', 'Interrupted WAL migration', 'This committed row must survive recovery.',
-    timestamp, timestamp, 'manual',
-  );
-  assert.ok((await stat(legacyPath + '-wal')).size > 0);
-  db.close();
+  const snapshotDirectory = await mkdtemp(path.join(os.tmpdir(), 'unified-memory-interrupted-wal-'));
+  const snapshotDatabase = path.join(snapshotDirectory, 'snapshot.sqlite');
+  const snapshotWal = snapshotDatabase + '-wal';
+  let db;
+  try {
+    db = store.openMemoryDatabase(legacyPath);
+    db.exec('PRAGMA wal_autocheckpoint=0;');
+    const timestamp = new Date().toISOString();
+    db.prepare(`INSERT INTO memories (category, scope, title, content, created_at, updated_at, source)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+      'general', '', 'Interrupted WAL migration', 'This committed row must survive recovery.',
+      timestamp, timestamp, 'manual',
+    );
+    assert.ok((await stat(legacyPath + '-wal')).size > 0);
+    await copyFile(legacyPath, snapshotDatabase);
+    await copyFile(legacyPath + '-wal', snapshotWal);
+  } finally {
+    db?.close();
+  }
 
-  // Simulate a crash after the WAL sidecar moved but before the main DB moved.
-  await rename(legacyPath + '-wal', currentPath + '-wal');
-  await writeFile(markerPath, 'Save File 1.sqlite', { flag: 'wx' });
-  store.initializeMemoryHome();
+  try {
+    // Recreate a process interruption after the WAL move but before the DB move.
+    await copyFile(snapshotDatabase, legacyPath);
+    await copyFile(snapshotWal, legacyPath + '-wal');
+    await rename(legacyPath + '-wal', currentPath + '-wal');
+    await writeFile(markerPath, 'Save File 1.sqlite', { flag: 'wx' });
+    store.initializeMemoryHome();
 
-  const recovered = store.listMemories('Save File 1.sqlite')
-    .find((memory) => memory.title === 'Interrupted WAL migration');
-  assert.ok(recovered, 'the existing destination WAL must be retained and replayed');
-  await assert.rejects(stat(markerPath), { code: 'ENOENT' });
-  store.deleteMemory('Save File 1.sqlite', recovered.id);
+    const recovered = store.listMemories('Save File 1.sqlite')
+      .find((memory) => memory.title === 'Interrupted WAL migration');
+    assert.ok(recovered, 'the existing destination WAL must be retained and replayed');
+    await assert.rejects(stat(markerPath), { code: 'ENOENT' });
+    store.deleteMemory('Save File 1.sqlite', recovered.id);
+  } finally {
+    await rm(snapshotDirectory, { recursive: true, force: true });
+    await rm(markerPath, { force: true });
+    await rm(legacyPath, { force: true });
+    await rm(legacyPath + '-wal', { force: true });
+    await rm(legacyPath + '-shm', { force: true });
+    await rm(legacyPath + '-journal', { force: true });
+  }
 });
 
 test('refuses an orphan destination sidecar instead of overwriting it', async () => {
