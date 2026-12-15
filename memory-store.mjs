@@ -29,9 +29,24 @@ function migrateLegacyMemoryFiles() {
   for (const [legacyName, currentName] of LEGACY_MEMORY_FILES) {
     const legacyPath = path.join(MEMORY_FILES_DIR, legacyName);
     const currentPath = path.join(MEMORY_FILES_DIR, currentName);
-    if (existsSync(legacyPath) && !existsSync(currentPath)) {
-      renameSync(legacyPath, currentPath);
+    if (!existsSync(legacyPath) || existsSync(currentPath)) continue;
+
+    // Move SQLite sidecars before the main database. In WAL mode, committed
+    // transactions may still live in the -wal file and are not in the DB file.
+    // Moving the main file last also lets a later startup finish a migration
+    // interrupted after one or more sidecars were moved.
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      const legacySidecar = legacyPath + suffix;
+      const currentSidecar = currentPath + suffix;
+      if (!existsSync(legacySidecar)) continue;
+      if (existsSync(currentSidecar)) {
+        throw new Error(
+          `Cannot migrate legacy memory file "${legacyName}" because "${path.basename(currentSidecar)}" already exists.`,
+        );
+      }
+      renameSync(legacySidecar, currentSidecar);
     }
+    renameSync(legacyPath, currentPath);
   }
 }
 
