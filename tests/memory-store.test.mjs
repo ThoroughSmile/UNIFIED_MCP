@@ -66,11 +66,14 @@ test('preserves committed SQLite WAL data when migrating a legacy profile name',
 
     store.initializeMemoryHome();
     const migrated = store.listMemories('Save File 1.sqlite');
+    const preserved = migrated.find((memory) => memory.title === 'WAL migration preservation');
     assert.ok(
-      migrated.some((memory) => memory.title === 'WAL migration preservation'),
+      preserved,
       'committed memory must remain readable after the legacy profile is renamed',
     );
     assert.equal(await stat(store.resolveMemoryFile('Save File 1.sqlite')).then((info) => info.isFile()), true);
+    // Keep the shared test profile clean for subsequent memory-store cases.
+    store.deleteMemory('Save File 1.sqlite', preserved.id);
   } finally {
     await rm(snapshotDirectory, { recursive: true, force: true });
   }
