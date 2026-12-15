@@ -138,20 +138,43 @@ test('resumes an interrupted WAL migration without treating its moved sidecar as
 test('refuses an orphan destination sidecar instead of overwriting it', async () => {
   const currentPath = store.resolveMemoryFile('Save File 1.sqlite');
   const legacyPath = path.join(store.MEMORY_FILES_DIR, 'Personal.sqlite');
-  for (const suffix of ['', '-wal', '-shm', '-journal']) {
-    await rm(currentPath + suffix, { force: true });
-    await rm(legacyPath + suffix, { force: true });
+  const markerPath = legacyPath + '.migration';
+  const snapshotDirectory = await mkdtemp(path.join(os.tmpdir(), 'unified-memory-orphan-sidecar-'));
+  const suffixes = ['', '-wal', '-shm', '-journal'];
+  const moved = [];
+
+  try {
+    // Preserve the real active profile while creating an isolated name conflict.
+    for (const suffix of suffixes) {
+      const originalPath = currentPath + suffix;
+      const backupPath = path.join(snapshotDirectory, 'profile' + (suffix || '.sqlite'));
+      try {
+        await stat(originalPath);
+        await rename(originalPath, backupPath);
+        moved.push({ originalPath, backupPath });
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+      await rm(legacyPath + suffix, { force: true });
+    }
+    await rm(markerPath, { force: true });
+    await writeFile(legacyPath, '');
+    await writeFile(currentPath + '-wal', 'unrelated destination sidecar');
+
+    assert.throws(() => store.initializeMemoryHome(), /already exists/);
+    assert.equal(await readFile(currentPath + '-wal', 'utf8'), 'unrelated destination sidecar');
+    assert.equal(await stat(legacyPath).then((info) => info.isFile()), true);
+  } finally {
+    for (const suffix of suffixes) {
+      await rm(currentPath + suffix, { force: true });
+      await rm(legacyPath + suffix, { force: true });
+    }
+    await rm(markerPath, { force: true });
+    for (const { originalPath, backupPath } of moved) {
+      await rename(backupPath, originalPath);
+    }
+    await rm(snapshotDirectory, { recursive: true, force: true });
   }
-  await rm(legacyPath + '.migration', { force: true });
-  await writeFile(legacyPath, '');
-  await writeFile(currentPath + '-wal', 'unrelated destination sidecar');
-
-  assert.throws(() => store.initializeMemoryHome(), /already exists/);
-  assert.equal(await readFile(currentPath + '-wal', 'utf8'), 'unrelated destination sidecar');
-  assert.equal(await stat(legacyPath).then((info) => info.isFile()), true);
-
-  await rm(currentPath + '-wal', { force: true });
-  await rm(legacyPath, { force: true });
 });
 
 
