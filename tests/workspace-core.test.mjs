@@ -79,7 +79,7 @@ test('large files stream the requested range instead of indexing the whole file'
     '3: line 3',
     '4: line 4',
     '5: line 5',
-  ]);
+  ], JSON.stringify(result));
   assert.equal(result.indexFallback, true);
   assert.equal(result.lineCountKnown, false);
 });
