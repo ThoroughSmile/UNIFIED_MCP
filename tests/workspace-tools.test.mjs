@@ -459,7 +459,7 @@ test('recursive search stops at its aggregate text-byte budget', async () => {
     });
     const text = textOf(result);
     assert.match(text, /No matches found/);
-    assert.match(text, /Stopped after reaching the 0 MB text-scan budget/);
+    assert.match(text, /Stopped when another file would exceed the 0 MB text-scan budget/);
     assert.match(text, /Searched 2 files/);
   } finally {
     await harness.close();
