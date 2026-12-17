@@ -18,6 +18,7 @@ export const DEFAULT_MAX_READ_CHARS = 8_000;
 const MAX_READ_LINES_LIMIT = 2_000;
 const MAX_READ_CHARS_LIMIT = 120_000;
 const MAX_CACHED_INDEXES = 128;
+const MAX_INDEXED_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_INDEXED_LINES = 2_000_000;
 const MAX_CACHED_LINE_ENTRIES = 5_000_000;
 const INDEX_CHUNK_BYTES = 256 * 1024;
@@ -107,6 +108,10 @@ async function getLineIndex(filePath, info) {
     return cached.index;
   }
   removeCachedIndex(filePath);
+  // Avoid a full-file scan when the caller only needs a small range from a
+  // large file. Stream the requested range instead; the default read limit is
+  // only 100 lines / 8,000 characters.
+  if (info.size > MAX_INDEXED_FILE_BYTES) return null;
   const index = await buildLineIndex(filePath, info);
   if (index) cacheLineIndex(filePath, key, index);
   return index;
