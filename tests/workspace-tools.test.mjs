@@ -426,7 +426,7 @@ test('Safe Mode rejects direct edit calls and Operator Mode permits controlled e
 test('recursive search stops at its file-count budget and reports partial results', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'unified-search-file-budget-'));
   await writeFile(path.join(root, 'a.txt'), 'no matching content\n');
-  await writeFile(path.join(root, 'b.txt'), 'no matching content\n');
+  await writeFile(path.join(root, 'b.txt'), 'needle in the last allowed file\n');
   await writeFile(path.join(root, 'c.txt'), 'needle should remain beyond the scan cap\n');
   const harness = await createHarness(root, {
     searchLimits: { maxFiles: 2, maxContentBytes: 1_000_000, maxDurationMs: 5_000 },
@@ -436,7 +436,7 @@ test('recursive search stops at its file-count budget and reports partial result
       query: 'needle', path: '.', limit: 20,
     });
     const text = textOf(result);
-    assert.match(text, /No matches found/);
+    assert.match(text, /b\.txt:1: needle in the last allowed file/);
     assert.match(text, /Searched 2 files/);
     assert.match(text, /Stopped after inspecting 2 files/);
     assert.doesNotMatch(text, /c\.txt/);
