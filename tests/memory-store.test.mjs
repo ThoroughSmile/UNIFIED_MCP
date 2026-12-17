@@ -432,7 +432,7 @@ test('active profile can be switched and the model-facing save follows it', () =
   assert.equal(store.listMemories(saved.fileName).length, 2);
 });
 
-test('custom memory files can be deleted and active selection falls back safely', () => {
+test('custom memory files can be deleted and active selection falls back safely', async () => {
   store.initializeMemoryHome();
   const created = store.createMemoryFile('Temporary test profile');
   store.setActiveMemoryFile(created.fileName);
@@ -452,10 +452,7 @@ test('custom memory files can be deleted and active selection falls back safely'
   });
   assert.equal(store.getActiveMemory().fileName, 'Save File 1.sqlite');
   assert.equal(store.listMemoryFiles().some((file) => file.fileName === created.fileName), false);
-  assert.throws(
-    () => store.listMemories(created.fileName),
-    /must be a regular file|does not exist/,
-  );
+  await assert.rejects(stat(store.resolveMemoryFile(created.fileName)), { code: 'ENOENT' });
 });
 
 test('the three default memory files cannot be deleted', () => {
