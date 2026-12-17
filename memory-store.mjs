@@ -324,7 +324,7 @@ export function listMemoryFiles() {
       return {
         fileName: entry.name, label: entry.name.replace(/\.sqlite$/i, ''), fullPath,
         isActive: entry.name === activeMemoryFile,
-        isDefault: DEFAULT_MEMORY_FILES.some((item) => item.fileName === entry.name),
+        isDefault: DEFAULT_MEMORY_FILES.some((item) => item.fileName.toLowerCase() === entry.name.toLowerCase()),
         memoryCount,
         sizeBytes: fileStat.size, modifiedAt: fileStat.mtime.toISOString(),
       };
@@ -343,7 +343,7 @@ export function createMemoryFile(label) {
 
 export function deleteMemoryFile(fileName) {
   const safeName = validateMemoryFileName(fileName);
-  if (DEFAULT_MEMORY_FILES.some((item) => item.fileName === safeName)) {
+  if (DEFAULT_MEMORY_FILES.some((item) => item.fileName.toLowerCase() === safeName.toLowerCase())) {
     throw new Error('The three default memory files cannot be deleted.');
   }
   const targetPath = resolveMemoryFile(safeName);
@@ -353,6 +353,7 @@ export function deleteMemoryFile(fileName) {
   const db = openMemoryDatabase(targetPath);
   db.close();
 
+  const filesToRemove = [];
   for (const suffix of ['', '-wal', '-shm', '-journal']) {
     const sidecarPath = targetPath + suffix;
     try {
@@ -360,11 +361,12 @@ export function deleteMemoryFile(fileName) {
       if (info.isSymbolicLink() || !info.isFile()) {
         throw new Error('Memory database and sidecar files must be regular files, not symbolic links.');
       }
-      rmSync(sidecarPath);
+      filesToRemove.push(sidecarPath);
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
   }
+  for (const filePath of filesToRemove) rmSync(filePath);
 
   const currentActiveMemoryFile = readSettings().activeMemoryFile;
   const activeMemoryFile = currentActiveMemoryFile === safeName
