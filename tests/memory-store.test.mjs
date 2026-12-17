@@ -443,6 +443,9 @@ test('custom memory files can be deleted and active selection falls back safely'
     title: 'Temporary entry',
     content: 'This profile exists only for the deletion test.',
   });
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    await writeFile(store.resolveMemoryFile(created.fileName) + suffix, 'test sidecar');
+  }
 
   const deleted = store.deleteMemoryFile(created.fileName);
   assert.deepEqual(deleted, {
@@ -452,12 +455,16 @@ test('custom memory files can be deleted and active selection falls back safely'
   });
   assert.equal(store.getActiveMemory().fileName, 'Save File 1.sqlite');
   assert.equal(store.listMemoryFiles().some((file) => file.fileName === created.fileName), false);
-  await assert.rejects(stat(store.resolveMemoryFile(created.fileName)), { code: 'ENOENT' });
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    await assert.rejects(stat(store.resolveMemoryFile(created.fileName) + suffix), { code: 'ENOENT' });
+  }
 });
 
 test('the three default memory files cannot be deleted', () => {
   store.initializeMemoryHome();
-  for (const fileName of ['Save File 1.sqlite', 'Save File 2.sqlite', 'Save File 3.sqlite']) {
+  for (const fileName of [
+    'Save File 1.sqlite', 'Save File 2.sqlite', 'Save File 3.sqlite', 'save file 1.sqlite',
+  ]) {
     assert.throws(
       () => store.deleteMemoryFile(fileName),
       /default memory files cannot be deleted/,
