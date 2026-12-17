@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm, truncate } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -62,6 +62,28 @@ test('line and character limits are applied independently', async () => {
   const charLimited = await readFileRange(hugeLine, 1, 2, { maxReadLines: 10, maxReadChars: 4_000 });
   assert.equal(charLimited.truncated, true);
   assert.ok(charLimited.selected.join('\n').length <= 4_000);
+});
+
+test('large files stream the requested range instead of indexing the whole file', async () => {
+  const filePath = await makeTempFile(
+    Array.from({ length: 120 }, (_, index) => `line ${index + 1}`).join('\\n') + '\\n',
+  );
+  await truncate(filePath, 33 * 1024 * 1024);
+
+  const result = await readFileRange(filePath, 1, 5, {
+    maxReadLines: 10,
+    maxReadChars: 32_000,
+  });
+
+  assert.deepEqual(result.selected, [
+    '1: line 1',
+    '2: line 2',
+    '3: line 3',
+    '4: line 4',
+    '5: line 5',
+  ]);
+  assert.equal(result.indexFallback, true);
+  assert.equal(result.lineCountKnown, false);
 });
 
 test.after(async () => {
