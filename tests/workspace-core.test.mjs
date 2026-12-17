@@ -66,7 +66,7 @@ test('line and character limits are applied independently', async () => {
 
 test('large files stream the requested range instead of indexing the whole file', async () => {
   const filePath = await makeTempFile(
-    Array.from({ length: 120 }, (_, index) => `line ${index + 1}`).join('\\n') + '\\n',
+    Array.from({ length: 120 }, (_, index) => `line ${index + 1}`).join('\n') + '\n',
   );
   await truncate(filePath, 33 * 1024 * 1024);
 
