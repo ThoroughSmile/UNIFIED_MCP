@@ -366,10 +366,11 @@ export function deleteMemoryFile(fileName) {
     }
   }
 
-  const activeMemoryFile = readSettings().activeMemoryFile === safeName
+  const currentActiveMemoryFile = readSettings().activeMemoryFile;
+  const activeMemoryFile = currentActiveMemoryFile === safeName
     ? DEFAULT_MEMORY_FILES[0].fileName
-    : readSettings().activeMemoryFile;
-  if (activeMemoryFile !== readSettings().activeMemoryFile) {
+    : currentActiveMemoryFile;
+  if (activeMemoryFile !== currentActiveMemoryFile) {
     writeSettings({ activeMemoryFile });
   }
   return { deleted: true, fileName: safeName, activeMemoryFile };
