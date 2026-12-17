@@ -353,7 +353,7 @@ export function deleteMemoryFile(fileName) {
   const db = openMemoryDatabase(targetPath);
   db.close();
 
-  for (const suffix of ['', '-wal', '-shm']) {
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
     const sidecarPath = targetPath + suffix;
     try {
       const info = lstatSync(sidecarPath);
