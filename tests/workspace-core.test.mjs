@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, rm, truncate } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -65,10 +65,9 @@ test('line and character limits are applied independently', async () => {
 });
 
 test('large files stream the requested range instead of indexing the whole file', async () => {
-  const filePath = await makeTempFile(
-    Array.from({ length: 120 }, (_, index) => `line ${index + 1}`).join('\n') + '\n',
-  );
-  await truncate(filePath, 33 * 1024 * 1024);
+  const filePath = await makeTempFile('');
+  const prefix = Array.from({ length: 120 }, (_, index) => `line ${index + 1}`).join('\\n') + '\\n';
+  await writeFile(filePath, prefix + 'x'.repeat(33 * 1024 * 1024), 'utf8');
 
   const result = await readFileRange(filePath, 1, 5, {
     maxReadLines: 10,
