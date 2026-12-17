@@ -95,7 +95,7 @@ These permission settings apply only to Workspace file access: Safe Mode disable
 
 - File reads build a byte-offset line index once per unchanged file. Later ranges jump directly to their starting position instead of rescanning from line 1.
 - Cached indexes are invalidated after edits and when file metadata changes. The cache is bounded by file count and total indexed lines.
-- Very large files that exceed the index threshold fall back to streaming reads.
+- Files larger than 32 MB skip the full-file line-index scan and stream the requested range; files exceeding the line-count index threshold also use streaming reads.
 - Character limits never silently cut a line in half. Complete lines are returned, and the next line is reported for continuation. If a single line is too long, the tool reports that explicitly.
 - For a large file or a single section, `read` accepts a `query` and optional `context_lines` (0–10, default 3). It returns up to six matching excerpts, merges nearby matches, and caps the whole focused response at 8,000 characters. This avoids loading hundreds of unrelated lines just to locate one function or setting.
 - Preferred model workflow: use `search` to locate a file/section across a workspace, then `read` with `query` for focused excerpts or with explicit `start_line` / `end_line` for a known range. Do not read an entire large source file merely to locate a single symbol.
