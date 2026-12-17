@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { registerWorkspaceTools } from '../workspace.mjs';
 
-async function createHarness(defaultWorkspaceRoot) {
+async function createHarness(defaultWorkspaceRoot, options = {}) {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'unified-workspace-tools-'));
   const tools = new Map();
   const server = {
@@ -15,7 +15,7 @@ async function createHarness(defaultWorkspaceRoot) {
       return tool;
     },
   };
-  const registered = await registerWorkspaceTools(server, { dataDir, defaultWorkspaceRoot });
+  const registered = await registerWorkspaceTools(server, { ...options, dataDir, defaultWorkspaceRoot });
   return {
     dataDir,
     tools,
@@ -416,6 +416,70 @@ test('Safe Mode rejects direct edit calls and Operator Mode permits controlled e
       await readFile(path.join(root, 'operator-mode-created.txt'), 'utf8'),
       'Operator mode is active.',
     );
+  } finally {
+    await harness.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+
+test('recursive search stops at its file-count budget and reports partial results', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'unified-search-file-budget-'));
+  await writeFile(path.join(root, 'a.txt'), 'no matching content\n');
+  await writeFile(path.join(root, 'b.txt'), 'no matching content\n');
+  await writeFile(path.join(root, 'c.txt'), 'needle should remain beyond the scan cap\n');
+  const harness = await createHarness(root, {
+    searchLimits: { maxFiles: 2, maxContentBytes: 1_000_000, maxDurationMs: 5_000 },
+  });
+  try {
+    const result = await harness.tools.get('search').handler({
+      query: 'needle', path: '.', limit: 20,
+    });
+    const text = textOf(result);
+    assert.match(text, /No matches found/);
+    assert.match(text, /Searched 2 files/);
+    assert.match(text, /Stopped after inspecting 2 files/);
+    assert.doesNotMatch(text, /c\.txt/);
+  } finally {
+    await harness.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('recursive search stops at its aggregate text-byte budget', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'unified-search-byte-budget-'));
+  await writeFile(path.join(root, 'a.txt'), '123456\n');
+  await writeFile(path.join(root, 'b.txt'), 'needle beyond budget\n');
+  const harness = await createHarness(root, {
+    searchLimits: { maxFiles: 10, maxContentBytes: 8, maxDurationMs: 5_000 },
+  });
+  try {
+    const result = await harness.tools.get('search').handler({
+      query: 'needle', path: '.', limit: 20,
+    });
+    const text = textOf(result);
+    assert.match(text, /No matches found/);
+    assert.match(text, /Stopped after reaching the 0 MB text-scan budget/);
+    assert.match(text, /Searched 2 files/);
+  } finally {
+    await harness.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('recursive search immediately reports an exhausted time budget', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'unified-search-time-budget-'));
+  await writeFile(path.join(root, 'a.txt'), 'needle\n');
+  const harness = await createHarness(root, {
+    searchLimits: { maxFiles: 10, maxContentBytes: 1_000_000, maxDurationMs: 0 },
+  });
+  try {
+    const result = await harness.tools.get('search').handler({
+      query: 'needle', path: '.', limit: 20,
+    });
+    const text = textOf(result);
+    assert.match(text, /Stopped after the 0 ms search time budget/);
+    assert.match(text, /No matches found/);
   } finally {
     await harness.close();
     await rm(root, { recursive: true, force: true });
