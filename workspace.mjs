@@ -13,7 +13,7 @@ const MAX_SEARCH_CHARS = 8_000;
 const MAX_SEARCH_FILES = 1_200;
 const MAX_SEARCH_FILE_BYTES = 1_000_000;
 const MAX_SEARCH_CONTENT_BYTES = 64 * 1024 * 1024;
-const MAX_SEARCH_DURATION_MS = 8_000;
+const MAX_SEARCH_DURATION_MS = 5_000;
 const MAX_EXPLICIT_SEARCH_FILE_BYTES = 32 * 1024 * 1024;
 const DEFAULT_READ_MATCHES = 6;
 const MAX_FOCUSED_READ_CHARS = 8_000;
@@ -199,13 +199,19 @@ function tokenizeSearchQuery(query) {
     .split(/[^\p{L}\p{N}]+/u).filter(Boolean))];
 }
 
-async function findTextMatches(filePath, needle, terms, maxMatches = 3) {
+async function findTextMatches(filePath, needle, terms, maxMatches = 3, searchState = null) {
   const input = createReadStream(filePath, { encoding: 'utf8' });
   const lines = createInterface({ input, crlfDelay: Infinity });
   const matches = [];
   let lineNumber = 0;
   try {
     for await (const line of lines) {
+      if (searchState && Date.now() >= searchState.deadline) {
+        searchState.timeLimitReached = true;
+        lines.close();
+        input.destroy();
+        break;
+      }
       lineNumber += 1;
       const lowerLine = line.normalize('NFKC').toLocaleLowerCase();
       const phraseIndex = lowerLine.indexOf(needle);
@@ -392,7 +398,7 @@ export async function registerWorkspaceTools(server, options = {}) {
   });
 
   server.registerTool('search', {
-    description: 'Search file names and text contents under a directory, or search one explicitly named file. Matching is case-insensitive: an exact phrase matches as before, and multi-word queries also match lines containing every query term in any order. Returns up to three matching lines per file with nearby context. Recursive searches skip generated/dependency folders, common non-text formats, and files over 1 MB, and stop at 1,200 files, 64 MB of scanned text, or 8 seconds. Explicitly selected files are limited to 32 MB. When a search limit is reached, partial results and the reason are returned. In Restricted mode, relative paths start at the selected folder. In Unrestricted mode, relative paths start at the configured workspace folder; absolute paths can address other locations.',
+    description: 'Search file names and text contents under a directory, or search one explicitly named file. Matching is case-insensitive: an exact phrase matches as before, and multi-word queries also match lines containing every query term in any order. Returns up to three matching lines per file with nearby context. Recursive searches skip generated/dependency folders, common non-text formats, and files over 1 MB, and stop at 1,200 files, 64 MB of scanned text, or 5 seconds. Explicitly selected files are limited to 32 MB. When a search limit is reached, partial results and the reason are returned. In Restricted mode, relative paths start at the selected folder. In Unrestricted mode, relative paths start at the configured workspace folder; absolute paths can address other locations.',
     inputSchema: z.object({
       query: z.string().min(1).max(200),
       path: z.string().default('.'),
@@ -449,7 +455,7 @@ export async function registerWorkspaceTools(server, options = {}) {
             return;
           }
           state.contentBytesScanned += fileInfo.size;
-          const matches = await findTextMatches(fullPath, needle, terms);
+          const matches = await findTextMatches(fullPath, needle, terms, 3, state);
           for (const match of matches) {
             state.results.push(`${displayPath}:${match.lineNumber}: ${match.snippet}`);
             if (state.results.length >= limit) break;
