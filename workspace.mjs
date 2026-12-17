@@ -392,7 +392,7 @@ export async function registerWorkspaceTools(server, options = {}) {
   });
 
   server.registerTool('search', {
-    description: 'Search file names and text contents under a directory, or search one explicitly named file. Matching is case-insensitive: an exact phrase matches as before, and multi-word queries also match lines containing every query term in any order. Returns up to three matching lines per file with nearby context. Recursive searches skip generated/dependency folders, common non-text formats, and files over 1 MB; a directly selected file is streamed regardless of size. In Restricted mode, relative paths start at the selected folder. In Unrestricted mode, relative paths start at the configured workspace folder; absolute paths can address other locations.',
+    description: 'Search file names and text contents under a directory, or search one explicitly named file. Matching is case-insensitive: an exact phrase matches as before, and multi-word queries also match lines containing every query term in any order. Returns up to three matching lines per file with nearby context. Recursive searches skip generated/dependency folders, common non-text formats, and files over 1 MB, and stop at 1,200 files, 64 MB of scanned text, or 8 seconds. Explicitly selected files are limited to 32 MB. When a search limit is reached, partial results and the reason are returned. In Restricted mode, relative paths start at the selected folder. In Unrestricted mode, relative paths start at the configured workspace folder; absolute paths can address other locations.',
     inputSchema: z.object({
       query: z.string().min(1).max(200),
       path: z.string().default('.'),
@@ -478,7 +478,7 @@ export async function registerWorkspaceTools(server, options = {}) {
       const notes = [`Searched ${state.filesVisited} files.`];
       if (state.resultLimitReached) notes.push(`Stopped after reaching the requested ${limit}-result limit; additional matches may exist.`);
       if (state.fileLimitReached) notes.push(`Stopped after inspecting ${state.maxFiles.toLocaleString()} files; additional matches may exist.`);
-      if (state.byteLimitReached) notes.push(`Stopped after reaching the ${(state.maxContentBytes / (1024 * 1024)).toLocaleString()} MB text-scan budget; additional matches may exist. Narrow the folder or search a specific file.`);
+      if (state.byteLimitReached) notes.push(`Stopped when another file would exceed the ${(state.maxContentBytes / (1024 * 1024)).toLocaleString()} MB text-scan budget (${(state.contentBytesScanned / (1024 * 1024)).toFixed(1)} MB scanned); additional matches may exist. Narrow the folder or search a specific file.`);
       if (state.timeLimitReached) notes.push(`Stopped after the ${options.searchLimits?.maxDurationMs ?? MAX_SEARCH_DURATION_MS} ms search time budget; results may be partial. Narrow the folder or search a specific file.`);
       if (state.explicitFileTooLarge) notes.push(`The explicitly selected file exceeds the ${MAX_EXPLICIT_SEARCH_FILE_BYTES / (1024 * 1024)} MB search limit. Use focused read with a query or split the file into smaller sections.`);
       if (omittedResults) notes.push(`Omitted ${omittedResults} additional matches to keep the response within the output limit.`);
