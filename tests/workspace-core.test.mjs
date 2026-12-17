@@ -65,9 +65,8 @@ test('line and character limits are applied independently', async () => {
 });
 
 test('large files stream the requested range instead of indexing the whole file', async () => {
-  const filePath = await makeTempFile('');
   const prefix = Array.from({ length: 120 }, (_, index) => `line ${index + 1}`).join('\n') + '\n';
-  await writeFile(filePath, prefix + 'x'.repeat(33 * 1024 * 1024), 'utf8');
+  const filePath = await makeTempFile(prefix + 'x'.repeat(33 * 1024 * 1024));
 
   const result = await readFileRange(filePath, 1, 5, {
     maxReadLines: 10,
