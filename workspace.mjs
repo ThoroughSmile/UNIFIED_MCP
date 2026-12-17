@@ -10,8 +10,11 @@ import { DEFAULT_MAX_READ_LINES, DEFAULT_MAX_READ_CHARS, normalizeWorkspaceSetti
 const MAX_DIRECTORY_ENTRIES = 100;
 const MAX_SEARCH_RESULTS = 30;
 const MAX_SEARCH_CHARS = 8_000;
-const MAX_SEARCH_FILES = 5_000;
+const MAX_SEARCH_FILES = 1_200;
 const MAX_SEARCH_FILE_BYTES = 1_000_000;
+const MAX_SEARCH_CONTENT_BYTES = 64 * 1024 * 1024;
+const MAX_SEARCH_DURATION_MS = 8_000;
+const MAX_EXPLICIT_SEARCH_FILE_BYTES = 32 * 1024 * 1024;
 const DEFAULT_READ_MATCHES = 6;
 const MAX_FOCUSED_READ_CHARS = 8_000;
 const SEARCH_SKIP_DIRECTORIES = new Set([
@@ -141,15 +144,28 @@ async function ensureSettingsFile(settingsPath, fallbackRoot) {
   }
 }
 
-async function walkFiles(startDirectory, state, onFile) {
-  if (state.filesVisited >= MAX_SEARCH_FILES) {
-    state.fileLimitReached = true;
-    return;
-  }
+function shouldStopSearch(state) {
   if (state.results.length >= state.resultLimit) {
     state.resultLimitReached = true;
-    return;
+    return true;
   }
+  if (state.filesVisited >= state.maxFiles) {
+    state.fileLimitReached = true;
+    return true;
+  }
+  if (Date.now() >= state.deadline) {
+    state.timeLimitReached = true;
+    return true;
+  }
+  if (state.contentBytesScanned >= state.maxContentBytes) {
+    state.byteLimitReached = true;
+    return true;
+  }
+  return false;
+}
+
+async function walkFiles(startDirectory, state, onFile) {
+  if (shouldStopSearch(state)) return;
   let entries;
   try {
     entries = await readdir(startDirectory, { withFileTypes: true });
@@ -159,14 +175,7 @@ async function walkFiles(startDirectory, state, onFile) {
   }
   entries.sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries) {
-    if (state.results.length >= state.resultLimit) {
-      state.resultLimitReached = true;
-      break;
-    }
-    if (state.filesVisited >= MAX_SEARCH_FILES) {
-      state.fileLimitReached = true;
-      break;
-    }
+    if (shouldStopSearch(state)) break;
     if (entry.isSymbolicLink()) continue;
     const fullPath = path.join(startDirectory, entry.name);
     if (entry.isDirectory()) {
@@ -402,11 +411,16 @@ export async function registerWorkspaceTools(server, options = {}) {
       const terms = tokenizeSearchQuery(query);
       const state = {
         filesVisited: 0, directoriesSkipped: 0, filesSkippedByType: 0,
-        oversizedFilesSkipped: 0, unreadableFilesSkipped: 0,
+        oversizedFilesSkipped: 0, unreadableFilesSkipped: 0, explicitFileTooLarge: false,
         resultLimit: limit, results: [], searchRoot: info.isDirectory() ? start : path.dirname(start),
-        resultLimitReached: false, fileLimitReached: false,
+        maxFiles: options.searchLimits?.maxFiles ?? MAX_SEARCH_FILES,
+        maxContentBytes: options.searchLimits?.maxContentBytes ?? MAX_SEARCH_CONTENT_BYTES,
+        deadline: Date.now() + (options.searchLimits?.maxDurationMs ?? MAX_SEARCH_DURATION_MS),
+        contentBytesScanned: 0,
+        resultLimitReached: false, fileLimitReached: false, byteLimitReached: false, timeLimitReached: false,
       };
       const inspectFile = async (fullPath, name) => {
+        if (shouldStopSearch(state)) return;
         const displayPath = currentSettings.accessMode === 'restricted'
           ? (path.relative(currentSettings.allowedRoot, fullPath) || path.basename(fullPath))
           : fullPath;
@@ -425,6 +439,15 @@ export async function registerWorkspaceTools(server, options = {}) {
             state.oversizedFilesSkipped += 1;
             return;
           }
+          if (info.isFile() && fileInfo.size > MAX_EXPLICIT_SEARCH_FILE_BYTES) {
+            state.explicitFileTooLarge = true;
+            return;
+          }
+          if (state.contentBytesScanned + fileInfo.size > state.maxContentBytes) {
+            state.byteLimitReached = true;
+            return;
+          }
+          state.contentBytesScanned += fileInfo.size;
           const matches = await findTextMatches(fullPath, needle, terms);
           for (const match of matches) {
             state.results.push(`${displayPath}:${match.lineNumber}: ${match.snippet}`);
@@ -440,7 +463,7 @@ export async function registerWorkspaceTools(server, options = {}) {
         state.filesVisited = 1;
         await inspectFile(start, path.basename(start));
       }
-      if (state.results.length >= limit) state.resultLimitReached = true;
+      shouldStopSearch(state);
       const includedResults = [];
       let outputChars = 0;
       let omittedResults = 0;
@@ -453,7 +476,10 @@ export async function registerWorkspaceTools(server, options = {}) {
       const output = includedResults.length ? includedResults.join('\n') : (state.results.length ? 'Matches were found, but the first result exceeds the output limit.' : 'No matches found.');
       const notes = [`Searched ${state.filesVisited} files.`];
       if (state.resultLimitReached) notes.push(`Stopped after reaching the requested ${limit}-result limit; additional matches may exist.`);
-      if (state.fileLimitReached) notes.push(`Stopped after inspecting ${MAX_SEARCH_FILES.toLocaleString()} files; additional matches may exist.`);
+      if (state.fileLimitReached) notes.push(`Stopped after inspecting ${state.maxFiles.toLocaleString()} files; additional matches may exist.`);
+      if (state.byteLimitReached) notes.push(`Stopped after reaching the ${(state.maxContentBytes / (1024 * 1024)).toLocaleString()} MB text-scan budget; additional matches may exist. Narrow the folder or search a specific file.`);
+      if (state.timeLimitReached) notes.push(`Stopped after the ${options.searchLimits?.maxDurationMs ?? MAX_SEARCH_DURATION_MS} ms search time budget; results may be partial. Narrow the folder or search a specific file.`);
+      if (state.explicitFileTooLarge) notes.push(`The explicitly selected file exceeds the ${MAX_EXPLICIT_SEARCH_FILE_BYTES / (1024 * 1024)} MB search limit. Use focused read with a query or split the file into smaller sections.`);
       if (omittedResults) notes.push(`Omitted ${omittedResults} additional matches to keep the response within the output limit.`);
       if (state.directoriesSkipped) notes.push(`Skipped ${state.directoriesSkipped} unreadable directories.`);
       if (state.filesSkippedByType) notes.push(`Skipped ${state.filesSkippedByType} binary or unsupported file types.`);
