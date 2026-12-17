@@ -145,6 +145,7 @@ async function ensureSettingsFile(settingsPath, fallbackRoot) {
 }
 
 function shouldStopSearch(state) {
+  if (state.byteLimitReached || state.timeLimitReached) return true;
   if (state.results.length >= state.resultLimit) {
     state.resultLimitReached = true;
     return true;
