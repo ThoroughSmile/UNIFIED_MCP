@@ -10,11 +10,8 @@ import { DEFAULT_MAX_READ_LINES, DEFAULT_MAX_READ_CHARS, normalizeWorkspaceSetti
 const MAX_DIRECTORY_ENTRIES = 100;
 const MAX_SEARCH_RESULTS = 30;
 const MAX_SEARCH_CHARS = 8_000;
-const MAX_SEARCH_FILES = 1_200;
+const MAX_SEARCH_FILES = 5_000;
 const MAX_SEARCH_FILE_BYTES = 1_000_000;
-const MAX_SEARCH_CONTENT_BYTES = 64 * 1024 * 1024;
-const MAX_SEARCH_DURATION_MS = 5_000;
-const MAX_EXPLICIT_SEARCH_FILE_BYTES = 32 * 1024 * 1024;
 const DEFAULT_READ_MATCHES = 6;
 const MAX_FOCUSED_READ_CHARS = 8_000;
 const SEARCH_SKIP_DIRECTORIES = new Set([
@@ -144,29 +141,15 @@ async function ensureSettingsFile(settingsPath, fallbackRoot) {
   }
 }
 
-function shouldStopSearch(state, { checkFileLimit = false } = {}) {
-  if (state.byteLimitReached || state.timeLimitReached) return true;
+async function walkFiles(startDirectory, state, onFile) {
+  if (state.filesVisited >= MAX_SEARCH_FILES) {
+    state.fileLimitReached = true;
+    return;
+  }
   if (state.results.length >= state.resultLimit) {
     state.resultLimitReached = true;
-    return true;
+    return;
   }
-  if (checkFileLimit && state.filesVisited >= state.maxFiles) {
-    state.fileLimitReached = true;
-    return true;
-  }
-  if (Date.now() >= state.deadline) {
-    state.timeLimitReached = true;
-    return true;
-  }
-  if (state.contentBytesBudgeted >= state.maxContentBytes) {
-    state.byteLimitReached = true;
-    return true;
-  }
-  return false;
-}
-
-async function walkFiles(startDirectory, state, onFile) {
-  if (shouldStopSearch(state, { checkFileLimit: true })) return;
   let entries;
   try {
     entries = await readdir(startDirectory, { withFileTypes: true });
@@ -176,7 +159,14 @@ async function walkFiles(startDirectory, state, onFile) {
   }
   entries.sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries) {
-    if (shouldStopSearch(state, { checkFileLimit: true })) break;
+    if (state.results.length >= state.resultLimit) {
+      state.resultLimitReached = true;
+      break;
+    }
+    if (state.filesVisited >= MAX_SEARCH_FILES) {
+      state.fileLimitReached = true;
+      break;
+    }
     if (entry.isSymbolicLink()) continue;
     const fullPath = path.join(startDirectory, entry.name);
     if (entry.isDirectory()) {
@@ -199,19 +189,13 @@ function tokenizeSearchQuery(query) {
     .split(/[^\p{L}\p{N}]+/u).filter(Boolean))];
 }
 
-async function findTextMatches(filePath, needle, terms, maxMatches = 3, searchState = null) {
+async function findTextMatches(filePath, needle, terms, maxMatches = 3) {
   const input = createReadStream(filePath, { encoding: 'utf8' });
   const lines = createInterface({ input, crlfDelay: Infinity });
   const matches = [];
   let lineNumber = 0;
   try {
     for await (const line of lines) {
-      if (searchState && Date.now() >= searchState.deadline) {
-        searchState.timeLimitReached = true;
-        lines.close();
-        input.destroy();
-        break;
-      }
       lineNumber += 1;
       const lowerLine = line.normalize('NFKC').toLocaleLowerCase();
       const phraseIndex = lowerLine.indexOf(needle);
@@ -398,7 +382,7 @@ export async function registerWorkspaceTools(server, options = {}) {
   });
 
   server.registerTool('search', {
-    description: 'Search file names and text contents under a directory, or search one explicitly named file. Matching is case-insensitive: an exact phrase matches as before, and multi-word queries also match lines containing every query term in any order. Returns up to three matching lines per file with nearby context. Recursive searches skip generated/dependency folders, common non-text formats, and files over 1 MB, and stop at 1,200 files, 64 MB of scanned text, or 5 seconds. Explicitly selected files are limited to 32 MB. When a search limit is reached, partial results and the reason are returned. In Restricted mode, relative paths start at the selected folder. In Unrestricted mode, relative paths start at the configured workspace folder; absolute paths can address other locations.',
+    description: 'Search file names and text contents under a directory, or search one explicitly named file. Matching is case-insensitive: an exact phrase matches as before, and multi-word queries also match lines containing every query term in any order. Returns up to three matching lines per file with nearby context. Recursive searches skip generated/dependency folders, common non-text formats, and files over 1 MB; a directly selected file is streamed regardless of size. In Restricted mode, relative paths start at the selected folder. In Unrestricted mode, relative paths start at the configured workspace folder; absolute paths can address other locations.',
     inputSchema: z.object({
       query: z.string().min(1).max(200),
       path: z.string().default('.'),
@@ -418,16 +402,11 @@ export async function registerWorkspaceTools(server, options = {}) {
       const terms = tokenizeSearchQuery(query);
       const state = {
         filesVisited: 0, directoriesSkipped: 0, filesSkippedByType: 0,
-        oversizedFilesSkipped: 0, unreadableFilesSkipped: 0, explicitFileTooLarge: false,
+        oversizedFilesSkipped: 0, unreadableFilesSkipped: 0,
         resultLimit: limit, results: [], searchRoot: info.isDirectory() ? start : path.dirname(start),
-        maxFiles: options.searchLimits?.maxFiles ?? MAX_SEARCH_FILES,
-        maxContentBytes: options.searchLimits?.maxContentBytes ?? MAX_SEARCH_CONTENT_BYTES,
-        deadline: Date.now() + (options.searchLimits?.maxDurationMs ?? MAX_SEARCH_DURATION_MS),
-        contentBytesBudgeted: 0,
-        resultLimitReached: false, fileLimitReached: false, byteLimitReached: false, timeLimitReached: false,
+        resultLimitReached: false, fileLimitReached: false,
       };
       const inspectFile = async (fullPath, name) => {
-        if (shouldStopSearch(state)) return;
         const displayPath = currentSettings.accessMode === 'restricted'
           ? (path.relative(currentSettings.allowedRoot, fullPath) || path.basename(fullPath))
           : fullPath;
@@ -446,16 +425,7 @@ export async function registerWorkspaceTools(server, options = {}) {
             state.oversizedFilesSkipped += 1;
             return;
           }
-          if (info.isFile() && fileInfo.size > MAX_EXPLICIT_SEARCH_FILE_BYTES) {
-            state.explicitFileTooLarge = true;
-            return;
-          }
-          if (state.contentBytesBudgeted + fileInfo.size > state.maxContentBytes) {
-            state.byteLimitReached = true;
-            return;
-          }
-          state.contentBytesBudgeted += fileInfo.size;
-          const matches = await findTextMatches(fullPath, needle, terms, 3, state);
+          const matches = await findTextMatches(fullPath, needle, terms);
           for (const match of matches) {
             state.results.push(`${displayPath}:${match.lineNumber}: ${match.snippet}`);
             if (state.results.length >= limit) break;
@@ -470,7 +440,7 @@ export async function registerWorkspaceTools(server, options = {}) {
         state.filesVisited = 1;
         await inspectFile(start, path.basename(start));
       }
-      shouldStopSearch(state, { checkFileLimit: true });
+      if (state.results.length >= limit) state.resultLimitReached = true;
       const includedResults = [];
       let outputChars = 0;
       let omittedResults = 0;
@@ -483,14 +453,11 @@ export async function registerWorkspaceTools(server, options = {}) {
       const output = includedResults.length ? includedResults.join('\n') : (state.results.length ? 'Matches were found, but the first result exceeds the output limit.' : 'No matches found.');
       const notes = [`Searched ${state.filesVisited} files.`];
       if (state.resultLimitReached) notes.push(`Stopped after reaching the requested ${limit}-result limit; additional matches may exist.`);
-      if (state.fileLimitReached) notes.push(`Stopped after inspecting ${state.maxFiles.toLocaleString()} files; additional matches may exist.`);
-      if (state.byteLimitReached) notes.push(`Stopped because the next eligible file would exceed the ${(state.maxContentBytes / (1024 * 1024)).toLocaleString()} MB per-search file-content budget (${(state.contentBytesBudgeted / (1024 * 1024)).toFixed(1)} MB already counted); additional matches may exist. Narrow the folder or search a specific file.`);
-      if (state.timeLimitReached) notes.push(`Stopped after the ${options.searchLimits?.maxDurationMs ?? MAX_SEARCH_DURATION_MS} ms search time budget; results may be partial. Narrow the folder or search a specific file.`);
-      if (state.explicitFileTooLarge) notes.push(`The explicitly selected file exceeds the ${MAX_EXPLICIT_SEARCH_FILE_BYTES / (1024 * 1024)} MB search limit. Use focused read with a query or split the file into smaller sections.`);
+      if (state.fileLimitReached) notes.push(`Stopped after inspecting ${MAX_SEARCH_FILES.toLocaleString()} files; additional matches may exist.`);
       if (omittedResults) notes.push(`Omitted ${omittedResults} additional matches to keep the response within the output limit.`);
       if (state.directoriesSkipped) notes.push(`Skipped ${state.directoriesSkipped} unreadable directories.`);
       if (state.filesSkippedByType) notes.push(`Skipped ${state.filesSkippedByType} binary or unsupported file types.`);
-      if (state.oversizedFilesSkipped) notes.push(`Skipped ${state.oversizedFilesSkipped} files larger than 1 MB during recursive content searching; matching filenames are still reported. Explicitly selected files are limited to 32 MB.`);
+      if (state.oversizedFilesSkipped) notes.push(`Skipped ${state.oversizedFilesSkipped} files larger than 1 MB during recursive content searching; matching filenames are still reported. Explicitly selected files are streamed regardless of size.`);
       if (state.unreadableFilesSkipped) notes.push(`Could not read ${state.unreadableFilesSkipped} files.`);
       if (info.isFile()) notes.push('Search was limited to the explicitly selected file.');
       return textResult(`${output}\n\n${notes.join(' ')}`);
