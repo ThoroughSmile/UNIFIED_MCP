@@ -158,7 +158,7 @@ function shouldStopSearch(state) {
     state.timeLimitReached = true;
     return true;
   }
-  if (state.contentBytesScanned >= state.maxContentBytes) {
+  if (state.contentBytesBudgeted >= state.maxContentBytes) {
     state.byteLimitReached = true;
     return true;
   }
@@ -423,7 +423,7 @@ export async function registerWorkspaceTools(server, options = {}) {
         maxFiles: options.searchLimits?.maxFiles ?? MAX_SEARCH_FILES,
         maxContentBytes: options.searchLimits?.maxContentBytes ?? MAX_SEARCH_CONTENT_BYTES,
         deadline: Date.now() + (options.searchLimits?.maxDurationMs ?? MAX_SEARCH_DURATION_MS),
-        contentBytesScanned: 0,
+        contentBytesBudgeted: 0,
         resultLimitReached: false, fileLimitReached: false, byteLimitReached: false, timeLimitReached: false,
       };
       const inspectFile = async (fullPath, name) => {
@@ -450,11 +450,11 @@ export async function registerWorkspaceTools(server, options = {}) {
             state.explicitFileTooLarge = true;
             return;
           }
-          if (state.contentBytesScanned + fileInfo.size > state.maxContentBytes) {
+          if (state.contentBytesBudgeted + fileInfo.size > state.maxContentBytes) {
             state.byteLimitReached = true;
             return;
           }
-          state.contentBytesScanned += fileInfo.size;
+          state.contentBytesBudgeted += fileInfo.size;
           const matches = await findTextMatches(fullPath, needle, terms, 3, state);
           for (const match of matches) {
             state.results.push(`${displayPath}:${match.lineNumber}: ${match.snippet}`);
@@ -484,13 +484,13 @@ export async function registerWorkspaceTools(server, options = {}) {
       const notes = [`Searched ${state.filesVisited} files.`];
       if (state.resultLimitReached) notes.push(`Stopped after reaching the requested ${limit}-result limit; additional matches may exist.`);
       if (state.fileLimitReached) notes.push(`Stopped after inspecting ${state.maxFiles.toLocaleString()} files; additional matches may exist.`);
-      if (state.byteLimitReached) notes.push(`Stopped when another file would exceed the ${(state.maxContentBytes / (1024 * 1024)).toLocaleString()} MB text-scan budget (${(state.contentBytesScanned / (1024 * 1024)).toFixed(1)} MB scanned); additional matches may exist. Narrow the folder or search a specific file.`);
+      if (state.byteLimitReached) notes.push(`Stopped because the next eligible file would exceed the ${(state.maxContentBytes / (1024 * 1024)).toLocaleString()} MB per-search file-content budget (${(state.contentBytesBudgeted / (1024 * 1024)).toFixed(1)} MB already counted); additional matches may exist. Narrow the folder or search a specific file.`);
       if (state.timeLimitReached) notes.push(`Stopped after the ${options.searchLimits?.maxDurationMs ?? MAX_SEARCH_DURATION_MS} ms search time budget; results may be partial. Narrow the folder or search a specific file.`);
       if (state.explicitFileTooLarge) notes.push(`The explicitly selected file exceeds the ${MAX_EXPLICIT_SEARCH_FILE_BYTES / (1024 * 1024)} MB search limit. Use focused read with a query or split the file into smaller sections.`);
       if (omittedResults) notes.push(`Omitted ${omittedResults} additional matches to keep the response within the output limit.`);
       if (state.directoriesSkipped) notes.push(`Skipped ${state.directoriesSkipped} unreadable directories.`);
       if (state.filesSkippedByType) notes.push(`Skipped ${state.filesSkippedByType} binary or unsupported file types.`);
-      if (state.oversizedFilesSkipped) notes.push(`Skipped ${state.oversizedFilesSkipped} files larger than 1 MB during recursive content searching; matching filenames are still reported. Explicitly selected files are streamed regardless of size.`);
+      if (state.oversizedFilesSkipped) notes.push(`Skipped ${state.oversizedFilesSkipped} files larger than 1 MB during recursive content searching; matching filenames are still reported. Explicitly selected files are limited to 32 MB.`);
       if (state.unreadableFilesSkipped) notes.push(`Could not read ${state.unreadableFilesSkipped} files.`);
       if (info.isFile()) notes.push('Search was limited to the explicitly selected file.');
       return textResult(`${output}\n\n${notes.join(' ')}`);
