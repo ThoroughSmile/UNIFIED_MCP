@@ -144,13 +144,13 @@ async function ensureSettingsFile(settingsPath, fallbackRoot) {
   }
 }
 
-function shouldStopSearch(state) {
+function shouldStopSearch(state, { checkFileLimit = false } = {}) {
   if (state.byteLimitReached || state.timeLimitReached) return true;
   if (state.results.length >= state.resultLimit) {
     state.resultLimitReached = true;
     return true;
   }
-  if (state.filesVisited >= state.maxFiles) {
+  if (checkFileLimit && state.filesVisited >= state.maxFiles) {
     state.fileLimitReached = true;
     return true;
   }
@@ -166,7 +166,7 @@ function shouldStopSearch(state) {
 }
 
 async function walkFiles(startDirectory, state, onFile) {
-  if (shouldStopSearch(state)) return;
+  if (shouldStopSearch(state, { checkFileLimit: true })) return;
   let entries;
   try {
     entries = await readdir(startDirectory, { withFileTypes: true });
@@ -176,7 +176,7 @@ async function walkFiles(startDirectory, state, onFile) {
   }
   entries.sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries) {
-    if (shouldStopSearch(state)) break;
+    if (shouldStopSearch(state, { checkFileLimit: true })) break;
     if (entry.isSymbolicLink()) continue;
     const fullPath = path.join(startDirectory, entry.name);
     if (entry.isDirectory()) {
@@ -470,7 +470,7 @@ export async function registerWorkspaceTools(server, options = {}) {
         state.filesVisited = 1;
         await inspectFile(start, path.basename(start));
       }
-      shouldStopSearch(state);
+      shouldStopSearch(state, { checkFileLimit: true });
       const includedResults = [];
       let outputChars = 0;
       let omittedResults = 0;
