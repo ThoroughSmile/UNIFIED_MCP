@@ -127,18 +127,36 @@ The `.gitignore` excludes runtime data, SQLite databases, dependencies, logs, te
 
 ## Discord internet-search MCP endpoint
 
-The local stdio server remains unchanged for desktop clients. The Discord bot connects to a small Streamable HTTP endpoint on the Windows PC over the existing Tailscale network.
+The local stdio server remains available to desktop clients. The Discord bot connects to a separate Streamable HTTP endpoint on the Windows PC over Tailscale.
 
-- One tool is exposed: web_search.
-- Search uses DuckDuckGo's public HTML search page. No API key or search account is required.
-- Start it with npm run mcp:http or double-click tools/Start-Discord-MCP.cmd.
-- The bridge binds to the PC's Tailscale IPv4 address and accepts requests only from Tailscale IPv4 clients. It does not use a separate bearer token.
-- Endpoint: http://100.117.10.43:8766/mcp.
+- Only one remote tool is exposed: web_search.
+- Search is provided by a private SearXNG instance running on the Ubuntu VM. It aggregates multiple upstream engines and returns structured JSON; no paid API key or provider account is required.
+- SearXNG listens only on the VM's Tailscale IPv4 address, port 8888. The installer does not publish a public listener or add a router port-forward.
+- The Windows PC's MCP bridge remains on its Tailscale IPv4 address, port 8766, at /mcp. It accepts Tailscale clients only.
+- The remote MCP endpoint exposes no Workspace file operations or Memory tools to Discord users.
 
-The remote bridge exposes only web_search; it does not expose Workspace file operations or the globally selected Memory profile to shared Discord users. The original local stdio server retains its existing Workspace and Memory tools and also registers web_search.
+### One-time SearXNG installation on the VM
 
-DuckDuckGo's public HTML interface is unofficial and may throttle or challenge automated requests. The search tool reports that clearly rather than inventing results.
+Copy the deploy/searxng folder to the Ubuntu VM, then run this once from the repository folder:
 
+```sh
+sudo bash deploy/searxng/install.sh
+```
+
+The installer detects the VM's Tailscale IPv4 address, installs Docker and Compose packages if needed, generates a private SearXNG secret, starts the container, and verifies that the JSON search API responds. It prints the value to use for UNIFIED_MCP_SEARXNG_URL.
+
+### Configure the Windows PC MCP bridge
+
+In the UNIFIED_MCP repository on the Windows PC, copy .env.example to .env and replace the example VM address with the Tailscale IPv4 printed by the installer:
+
+```text
+UNIFIED_MCP_SEARXNG_URL=http://VM-TAILSCALE-IP:8888
+```
+
+The .env file is excluded from Git. The MCP entry points load it automatically. Restart the Discord MCP bridge with tools/Start-Discord-MCP.cmd.
+
+SearXNG's JSON format is enabled explicitly in deploy/searxng/settings.yml. The search tool filters invalid URLs, removes duplicates, bounds returned content, and reports upstream engines that did not respond. SearXNG reduces dependence on one search provider, but individual upstream engines can still throttle, challenge, or become unavailable.
+ 
 ## Tests
 
 Run:

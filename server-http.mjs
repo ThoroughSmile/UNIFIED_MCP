@@ -1,7 +1,10 @@
 import { createServer } from 'node:http';
 import { isIP } from 'node:net';
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
+import { loadProjectEnv } from './env.mjs';
 import { registerWebTools } from './web-tools.mjs';
+
+loadProjectEnv();
 
 const HOST = process.env.UNIFIED_MCP_HTTP_HOST || '100.117.10.43';
 const PORT = Number(process.env.UNIFIED_MCP_HTTP_PORT || 8766);
